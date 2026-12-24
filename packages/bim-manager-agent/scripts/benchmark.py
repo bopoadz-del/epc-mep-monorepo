@@ -113,6 +113,7 @@ def run(ifc_path: Path, aliases: Path | None, label: str, out_dir: Path) -> dict
         "system_aliases": ingest.stats["system_aliases"],
         "rules_loaded": ingest.stats["rules_loaded"],
         "rules_never_applied": [r["rule_id"] for r in ingest.stats["rules_never_applied"]],
+        "elements_unjudged": {k: ingest.stats["elements_unjudged"][k] for k in ("count", "by_type")},
         "checks_not_provable_from_this_model": unprovable,
         "zone_rows": rows,
     }

@@ -1,4 +1,4 @@
-# mep-judge findings (F1-F16)
+# mep-judge findings (F1-F18)
 
 Engineering findings recorded while the service was built. Each one is a fault the code
 now handles; the paragraph under it says what was found and what changed. Run
@@ -286,3 +286,57 @@ Two commits nearly went out with a deliberately sabotaged safety monitor.
 written before each mutation and removed after restoring. On startup the harness
 restores from any marker it finds, says what it repaired, and refuses to report a
 result until re-run. A killed run is now loud instead of invisible.
+
+## F17 — a file damaged on the way was judged on what was left of it
+**Found:** damaging copies of a small model between its first and last line.
+
+A copy that stops early lacks the closing mark and was refused. A file damaged in
+the middle keeps both ends. Of 600 such copies, with bytes or lines cut out,
+characters changed or a block zeroed, ifcopenshell refused 188; 213 came back with
+fewer elements and no error, and the run reported on those as if they were the
+building.
+
+The library does write such damage to its log, but the log cannot be used: it is
+one buffer for the whole process, so files opened at the same time are mixed up in
+it, and it has ended the process when read while another file was being opened.
+
+**Handled:** `eng_common.ifc.require_whole_model` reads the text of the file and
+refuses it when it refers to entries it does not contain, holds one twice, has a
+text or comment that never closes, zero bytes, a header without the name of its
+schema (which ends the process inside ifcopenshell), text where an entry should begin,
+or two values that visibly lack a comma between them. `open_model` also compares the
+entries in the text with those the library took, which catches a type name with
+one letter wrong. The run opens the model that way before the kit meshes it.
+
+**The other half of the question** was which signs a sound file shows too. On
+2,039 public IFC files, from Revit, ArchiCAD, Tekla and others, the check refuses
+none. An earlier draft, which emptied the texts and searched the rest for `#12`
+without the entry, refused 40 of them: apostrophes in comments, entries quoted in
+comments, indented entries, an apostrophe written as `\S\'`, old Mac line ends.
+
+**And it runs in the API,** on every upload, so it must not hold the API up. A
+first version took 17 s over a hostile file of 150 KB; no search in it steps back
+now, and each gives way to other requests as it goes. It is not free. While a
+model of 47 MB is checked, other requests take about a tenth of a second and at
+worst about a second. Models are checked one at a time, or each would hold its own
+copy of the text, so uploads wait for each other: of three such models sent
+together the last was answered after 11 s, where one alone takes 4 s, and a small
+model sent beside them waited 10 s.
+
+**Still true:** an entry nothing refers to can be lost without a trace, a changed
+figure is still a figure, and an entry can lose a bracket, the `#` of a reference
+or some of its commas and still read as an entry.
+
+## F18 — elements without a shape were left out without a word
+**Found:** looking for what F17 cannot catch.
+
+The kit's loader passes over an element it can make no mesh of, and its docstring
+says the caller must surface that count. This service is the caller, had a field
+for it, and never filled it. On `schependomlaan_design.ifc` that hid 55 of 1,492
+elements: 50 window frames, 4 roof upstands and a partition, all drawn as walls.
+
+**Handled:** `load_model()` compares the elements in the file with those that were
+meshed. `model_version.stats.elements_unjudged` counts and names the difference
+and the ingest logs it. An element that is only the sum of its parts, such as a
+roof made of slabs, is judged through them and not listed, if every part was
+judged. A wall of blocks is listed: the kit does not look for its blocks.

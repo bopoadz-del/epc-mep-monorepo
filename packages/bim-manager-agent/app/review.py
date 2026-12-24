@@ -25,6 +25,7 @@ from app.api.schemas import ReviewIn, ReviewOut
 from app.config import get_settings
 from app.ledger import record, transition
 from app.models import CLASH_STATES, ZONE_STATES, Clash, ModelVersion, Proposal, ReviewDecision, Zone
+from eng_common.ifc import UnreadableModel
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +63,10 @@ def _re_monitor(db: Session, zone: Zone, edits: list[Any]) -> list[dict[str, Any
         access_rules = load_access_rules(mv.rules_path)
     except RuleFileMissing as exc:
         raise Conflict(str(exc), {"model_version_id": mv.id}) from exc
-    model = load_model(mv.ifc_path, cache_dir=coordinator._cache_dir(), aliases_path=mv.aliases_path)
+    try:
+        model = load_model(mv.ifc_path, cache_dir=coordinator._cache_dir(), aliases_path=mv.aliases_path)
+    except UnreadableModel as exc:  # taken in before damaged files were refused, or damaged on the disk since
+        raise Conflict(str(exc), {"model_version_id": mv.id}) from exc
     plans = coordinator._plans_for(zone.model_version_id)
     plan = next((p for p in plans if p.zone_key == zone.zone_key), None)
     if plan is None:

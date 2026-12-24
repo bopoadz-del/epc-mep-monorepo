@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import logging
 import shutil
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,6 +31,10 @@ from eng_common.hashing import file_sha256
 from eng_common.ifc import IncompleteModel, require_whole_model
 
 log = logging.getLogger(__name__)
+
+#: One model is checked at a time. The check holds the text of the file, some 200 MB
+#: for a model of 47 MB, and more at once would not be done any sooner.
+_CHECKING = threading.Lock()
 
 IFC_SUFFIX = ".ifc"
 PROGRAMME_SUFFIX = ".csv"
@@ -102,7 +107,8 @@ def store_upload(
     try:
         model_path = _write(ifc, directory, IFC_SUFFIX)
         try:
-            require_whole_model(model_path)
+            with _CHECKING:
+                require_whole_model(model_path)
         except IncompleteModel as exc:
             raise UnprocessableModel(
                 f"{str(exc).rstrip('.')}. Upload the complete IFC (STEP) export of the model.",

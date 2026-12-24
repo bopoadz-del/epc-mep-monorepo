@@ -40,8 +40,9 @@ tests, scripts) was moved to the `eng_common` path.
 `scripts/mutation_probes.py` P01 (ThreadForge) now mutates
 `eng_common.pipe_sizes.NPS_OD_MM[6.0]` (by replacing the read-only table for the
 duration of the probe) and must see `outside_diameter_mm('6"')` leave 168.3 —
-the same mutant at its new location. mep-judge's probes target none of the moved
-code and are unchanged.
+the same mutant at its new location. One of mep-judge's probes
+puts the old `ifcopenshell.open` back in the place of `open_model`; the others
+target none of the moved code.
 
 ## 2. Behaviour: what was unified, what was kept, and why
 
@@ -53,6 +54,8 @@ code and are unchanged.
 | Refusal text | `WALL: NWD/RVT/DGN/DWG ingest blocked — IFC4 only (<name>)` | `this service reads IFC. Export from the authoring tool first (Navisworks: File > Export > IFC; Revit: File > Export > IFC).` | mep-judge's instruction is `IFC_EXPORT_INSTRUCTION`, byte-identical. ThreadForge logs `WALL: DGN/DWG/NWC/NWD/RVT ingest blocked — IFC4 only (<name>). <instruction>` | mep-judge message unchanged; ThreadForge's WALL line now also says what to do, and lists `NWC` |
 | `.ifc` gate in mep-judge | — | anything not ending `.ifc` → 422 "expected a .ifc file" | unchanged | |
 | A cut-off or non-IFC file | handed to ifcopenshell | handed to ifcopenshell | refused by `eng_common.ifc.open_model` with `IncompleteModel` before it is opened | fix: ifcopenshell either ends the process with a segmentation fault or returns the elements that are left without a word, so a damaged model read as a smaller, cleaner one |
+| A file damaged between its two ends | handed to ifcopenshell | handed to ifcopenshell | refused with `IncompleteModel`: by `require_whole_model` from the text alone (entries referred to and missing, held twice, texts or comments that never close, zero bytes, a header without the name of its schema, text where an entry should begin, two values that visibly lack a comma), and by `open_model` also when ifcopenshell passes over an entry. A file ifcopenshell itself refuses raises `UnreadableModel`, of which `IncompleteModel` is one kind | same fault as above, with both ends intact. The text check needs no geometry library, so mep-judge's API runs it on an upload before a worker opens the file |
+| Text after the end mark | handed to ifcopenshell | handed to ifcopenshell | the end mark is looked for in the whole file; mep-judge puts this check in the place of the kit's own (`app/blocks/__init__.py`) | digital signatures follow the end mark; the first version of this check, and the kit's own, looked in the last 4 KB only |
 | ifcopenshell missing | `ImportError("ifcopenshell is required for IFC-in — pip install 'threadforge[ifc]'")` | hard dependency | `eng_common.ifc.IfcopenshellMissing(ImportError)`; ThreadForge re-raises its own message | message unchanged |
 | World-coordinate geometry settings | `settings.set("use-world-coords", True)` | (kit) `settings.set(settings.USE_WORLD_COORDS, True)`, warning if unavailable | `use-world-coords` **and** `convert-back-units` | both packages require ifcopenshell ≥ 0.9.0.post1, where the key always exists, so the kit's fallback branch has no case to serve here. `convert-back-units` keeps tessellated coordinates in the model's own length unit, the same unit as a stored `IfcBoundingBox` and the placement chain; before, ThreadForge's geom fallback returned SI metres while its box path returned model units, so a box-less product in a millimetre model came back 1000× too small. Fix. No ThreadForge fixture product takes the geom path (`pipe_rack.ifc` is all `IfcBoundingBox`), so no output changed |
 | Geom fallback errors | any exception → product skipped | — | ifcopenshell's `RuntimeError` (cannot tessellate) or an empty/`None` shape → product skipped; anything else propagates | stops a programming error from silently reading as "no obstacle" |

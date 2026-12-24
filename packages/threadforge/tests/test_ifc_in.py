@@ -62,6 +62,19 @@ def test_a_model_cut_short_is_an_error_not_a_smaller_set_of_obstacles(tmp_path):
         load_ifc_obstacles(cut)
 
 
+@pytest.mark.parametrize(
+    ("sound", "damage"), [(b"=IFCCOLUMN(", b"=IFCCOLUMM("), (b",$,'COL-SW'", b"$,'COL-SW'")], ids=["type", "comma"]
+)
+def test_a_damaged_model_is_an_error_not_a_smaller_set_of_obstacles(tmp_path, sound, damage):
+    """Either way the library reads the file without an error, and one column fewer is in the way of the pipes."""
+    from eng_common.ifc import IncompleteModel
+
+    damaged = tmp_path / "rack.ifc"
+    damaged.write_bytes(public_rack_path().read_bytes().replace(sound, damage, 1))
+    with pytest.raises(IncompleteModel, match="damaged"):
+        load_ifc_obstacles(damaged)
+
+
 def test_four_lines_zero_ifc_penetration():
     path = public_rack_path()
     obs = load_ifc_obstacles(path)
