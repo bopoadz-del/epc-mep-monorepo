@@ -48,6 +48,14 @@ class Schedule4D:
         self.schedule_date: date = date.today()
         self.zones: dict[str, dict[str, Any]] = {}
 
+    def first_day(self) -> date:
+        return min(act.start for act in self.activities.values())
+
+    def weeks_to_finish(self) -> int:
+        """Whole weeks from the first start to the last finish, at least one."""
+        last = max(act.finish for act in self.activities.values())
+        return max(1, -(-(last - self.first_day()).days // 7))
+
     def set_schedule_date(self, d: str | date) -> None:
         self.schedule_date = _parse_date(d)
 
@@ -105,6 +113,7 @@ class Schedule4D:
                 finish=_parse_date(item["finish"]),
                 man_hours=item.get("man_hours"),
                 status=item.get("status", "planned"),
+                predecessors=[str(p) for p in item.get("predecessors") or []],
             )
             self.add_activity(activity)
             count += 1
@@ -130,6 +139,7 @@ class Schedule4D:
                     finish=_parse_date(row["finish"]),
                     man_hours=float(row["man_hours"]) if row.get("man_hours") else None,
                     status=row.get("status") or "planned",
+                    predecessors=(row.get("predecessors") or "").replace(";", " ").split(),
                 )
                 self.add_activity(activity)
                 count += 1
@@ -299,9 +309,9 @@ class Schedule4D:
                     )
         return hits
 
-    def conflicts_by_day(self) -> dict[str, Any]:
+    def conflicts_by_day(self, disciplines: list[str] | None = None) -> dict[str, Any]:
         """Per-calendar-day hard / soft / craft / crane / laydown counts."""
-        report = self.co_activity_check()
+        report = self.co_activity_check(disciplines=disciplines)
         days: dict[str, dict[str, int]] = {}
 
         def _bump(day: str, key: str) -> None:

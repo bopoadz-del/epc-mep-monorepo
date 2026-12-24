@@ -48,7 +48,7 @@ Every proposal runs all three. Not one, not the cheap two.
 
 A monitor returns a result, never a bare boolean, and each sub-check is
 three-valued: `pass`, `fail`, or **`unprovable`**. `unprovable` means the model
-does not carry the data the check needs — no ports, no access table. It is never
+does not carry the data the check needs — no ports, no approved access rule. It is never
 recorded as a pass, because "we checked and it is fine" and "we could not check"
 are different sentences and only one of them is usually true.
 
@@ -141,6 +141,15 @@ decisions. A second decision on a rule is refused with 409. To change one, send
 `"overturns": "approved"` (or `"rejected"`, whichever stands) and a `note` saying
 why; the ledger keeps both.
 
+The person approving also says what the figure governs, with `"applies_to"`:
+
+- `"clearance"` (the default): the distance two systems keep. A model is searched
+  for places where they come closer, and each one is a clash.
+- `"access"`: room somebody needs to reach a thing, such as free space in front of
+  a panel. It finds no clashes; it is checked on every proposed move, and a move
+  that takes the room away is refused. A project with no access rule gets
+  `access_preserved: unprovable`, so its moves are verified conditionally at best.
+
 **Using** happens at ingest. The rules approved by then are written to a file that
 belongs to that model version, and everything that later judges the version reads
 that file: the resolver, a rebase, a reviewer's edit. Approving another rule
@@ -173,6 +182,8 @@ rule for that exact pair is used before one for "any system", even a stricter on
 | `GET /health` | build sha, database, store backend, kit pin — no key needed |
 
 Every failure returns a typed `{code, message, detail}` with a real status code.
+The one exception is a request body or parameter of the wrong type: FastAPI answers
+those with 422 and a `detail` list that names each field.
 Nothing returns 200 on failure. The committed `openapi.json` is diffed in CI, so
 the contract cannot change unnoticed.
 

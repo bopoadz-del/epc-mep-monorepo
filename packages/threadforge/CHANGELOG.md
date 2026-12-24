@@ -2,6 +2,16 @@
 
 ## Unreleased (monorepo import)
 
+- New tools `export_documents`, `release_iwps` and `attach_obstacles`, the `threadforge export` command and the
+  `documents` field of a job: the IFC, DXF, PDF, XLSX, MTO, weld/NDT and schedule exporters, the IWP release and the
+  IFC obstacles could only be reached from Python code before. `POST /upload` also takes an IFC file.
+- Schedules may name the `predecessors` of an activity. The XER and MS Project files carry those links; they used to
+  chain every task to the one before it and to fill a missing date with a fixed one.
+- Pipe walls by schedule (40, 80, 160, STD, XS, 10S) up to NPS 48; flange bolts by class; support spans per MSS SP-58;
+  the B31.3 319.4.1 limit is computed from the material's S_A and E_a at the design temperature. A size or class the
+  tables do not hold is said to be so in the output instead of being read as another one.
+- Clash check measures insulated lines from the insulation. A PCF that does not read back is marked `degraded`.
+- Supports at a regular interval are called `interval` (was `placeholder`).
 - Package moved to `packages/threadforge/` of the EPC/MEP uv workspace; Python >= 3.12; build backend hatchling.
 - Data paths resolve from the package location (`threadforge._paths`): a source checkout uses `fixtures/`, `alembic/`
   and `output/` beside `pyproject.toml`; a wheel ships `fixtures/` + Alembic files under `threadforge/_data/` and

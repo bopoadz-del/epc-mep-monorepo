@@ -168,6 +168,8 @@ class RuleCandidateOut(BaseModel):
     axis: str
     clause: str
     quote: str
+    #: clearance or access, once approved.
+    applies_to: str | None
     source_doc: str
     source_sha256: str
     decided_by: str | None
@@ -205,6 +207,7 @@ class RuleDecisionIn(BaseModel):
     decision: Literal["approve", "reject"]
     reviewer: str = Field(min_length=1, max_length=120)
     note: str | None = Field(default=None, max_length=2000)
+    applies_to: Literal["clearance", "access"] = "clearance"
     #: Only for changing a decision that was already made: the status being
     #: overturned. ``note`` is then required.
     overturns: Literal["approved", "rejected"] | None = None

@@ -14,7 +14,6 @@ from __future__ import annotations
 import csv
 import math
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -110,21 +109,15 @@ def write_weld_csv(rows: list[dict[str, Any]], path: Path) -> None:
 def write_weld_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     from openpyxl import Workbook
 
-    from threadforge.exporters.xlsx import _rewrite_xlsx_deterministic
+    from threadforge.exporters.xlsx import save_workbook
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     ws = wb.active
     ws.title = "weld_ndt"
     ws.append(list(WELD_CSV_COLUMNS))
     for row in rows:
         ws.append([row.get(c, "") for c in WELD_CSV_COLUMNS])
-    wb.properties.creator = "ThreadForge"
-    wb.properties.lastModifiedBy = "ThreadForge"
-    wb.properties.created = datetime(2026, 1, 1, tzinfo=UTC)
-    wb.properties.modified = datetime(2026, 1, 1, tzinfo=UTC)
-    wb.save(str(path))
-    _rewrite_xlsx_deterministic(path)
+    save_workbook(wb, path)
 
 
 def export_weld_ndt(
@@ -143,7 +136,7 @@ def export_weld_ndt(
         payload["files"] = paths
     return ArtefactDescriptor(
         id=_aid("WELD"),
-        kind=ArtefactKind.CSV,
+        kind=ArtefactKind.WELD,
         status="ready",
         path=paths.get("csv"),
         payload=payload,

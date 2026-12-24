@@ -354,3 +354,14 @@ def overlaps_pipe_elbow(doc: PCFDocument, tol_mm: float = 1.0) -> list[str]:
                                     f"pipe=({p.end_points[0].as_tuple()}→{p.end_points[1].as_tuple()})"
                                 )
     return msgs
+
+
+def structure_problems(doc: PCFDocument) -> list[str]:
+    """What a fabricator's reader would trip over: gaps, empty parts, a loose gasket, a bore jump."""
+    problems: list[str] = []
+    for check in (assert_contiguous, assert_no_zero_length, assert_gasket_flanked_by_flanges):
+        try:
+            check(doc)
+        except PCFParseError as exc:
+            problems.append(str(exc))
+    return problems + bore_continuity(doc) + overlaps_pipe_elbow(doc)

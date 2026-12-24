@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from threadforge import agent_tools as tools
+from threadforge.exporters.documents import FORMATS
 
 
 def _print(obj: object) -> None:
@@ -48,6 +49,13 @@ def main(argv: list[str] | None = None) -> int:
     p_pipe.add_argument("--stage", default="outputs")
     p_pipe.add_argument("--all", action="store_true")
 
+    p_docs = sub.add_parser("export", help="Write IFC, DXF, PDF, XLSX, MTO, weld/NDT and schedule files")
+    p_docs.add_argument("--path", default=None, help="P&ID to read (default: the bundled sample)")
+    p_docs.add_argument("--schedule", default=None, help="Schedule JSON/CSV to attach")
+    p_docs.add_argument("--obstacles", default=None, help="IFC file whose steel and equipment the lines must clear")
+    p_docs.add_argument("--format", action="append", choices=FORMATS, dest="formats", help="Repeatable; default: all")
+    p_docs.add_argument("--output", type=Path, default=None, help="Artefact directory (default: output/)")
+
     p_demo = sub.add_parser("demo", help="Run full demo sequence")
     p_demo.add_argument("--output", type=Path, default=None, help="Artefact directory (default: output/)")
     sub.add_parser("tools", help="List agent tools")
@@ -68,8 +76,18 @@ def main(argv: list[str] | None = None) -> int:
         _print(tools.ingest_dexpi(args.path))
         return 0
 
+    if args.cmd == "export":
+        tools.ingest_dexpi(args.path)
+        if args.obstacles:
+            tools.attach_obstacles(args.obstacles)
+        if args.schedule:
+            tools.build_work_packages()
+            tools.attach_schedule(args.schedule)
+        _print(tools.export_documents(args.formats, args.output))
+        return 0
+
     # Ensure ingest for other commands if needed
-    if tools.SESSION.graph is None and args.cmd != "ingest":
+    if tools.current_session().graph is None:
         tools.ingest_dexpi()
 
     if args.cmd == "query":

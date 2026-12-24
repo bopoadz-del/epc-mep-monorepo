@@ -6,7 +6,6 @@ Process high / utility mid / drains low (PIP / typical EPC rack practice).
 
 from __future__ import annotations
 
-from itertools import pairwise
 from typing import Any
 
 from threadforge.graph import TopologyGraph
@@ -93,25 +92,3 @@ def assign_route_tier(graph: TopologyGraph, service: str | None) -> dict[str, An
     }
 
 
-def median_z_in_rack(
-    points: list[dict[str, float]],
-    xy: tuple[float, float, float, float],
-    step: float = 0.5,
-) -> float | None:
-    """Median Z of samples along the polyline that sit inside the rack XY."""
-    zs: list[float] = []
-    pts = [(float(p["x"]), float(p["y"]), float(p["z"])) for p in points]
-    for a, b in pairwise(pts):
-        leng = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 + (b[2] - a[2]) ** 2) ** 0.5
-        n = max(1, int(leng / step))
-        for i in range(n + 1):
-            t = i / n
-            x = a[0] + t * (b[0] - a[0])
-            y = a[1] + t * (b[1] - a[1])
-            z = a[2] + t * (b[2] - a[2])
-            if xy[0] <= x <= xy[2] and xy[1] <= y <= xy[3]:
-                zs.append(z)
-    if not zs:
-        return None
-    zs.sort()
-    return zs[len(zs) // 2]

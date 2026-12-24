@@ -26,14 +26,16 @@ ACTIVE_KINDS = (geometry_engine.KIND_CLASH, geometry_engine.KIND_CLEARANCE)
 WORSENING_TOLERANCE_MM = 1.0
 
 
-def reach_m(ctx) -> float:
+def reach_m(ctx, rules=None) -> float:
     """How far from its current position this move could matter, in metres.
 
     The widest clearance any loaded rule can demand, plus the length of the move
     itself. Anything further away cannot be reached by this displacement and
-    cannot be governed by any rule once it is reached.
+    cannot be governed by any rule once it is reached. ``rules`` are the ones to
+    be judged by, when they are not the clearance rules.
     """
-    widest = max((r.min_gap_mm for r in ctx.rules), default=0.0) / 1000.0
+    rules = ctx.rules if rules is None else rules
+    widest = max((r.min_gap_mm for r in rules), default=0.0) / 1000.0
     travel = sum(v * v for v in ctx.vector_mm) ** 0.5 / 1000.0
     return widest + travel
 

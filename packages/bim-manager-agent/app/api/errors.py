@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException
 
 
 class ErrorBody(BaseModel):
@@ -111,6 +112,13 @@ class DependencyFailed(ApiError):
 
     status_code = 502
     code = "dependency_failed"
+
+
+async def http_error_handler(_: Request, exc: HTTPException) -> JSONResponse:
+    """An address or method nobody serves, answered in the shape of every other failure."""
+    code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
+    body = ErrorBody(code=code, message=str(exc.detail))
+    return JSONResponse(status_code=exc.status_code, content=body.model_dump(), headers=exc.headers)
 
 
 async def api_error_handler(_: Request, exc: ApiError) -> JSONResponse:

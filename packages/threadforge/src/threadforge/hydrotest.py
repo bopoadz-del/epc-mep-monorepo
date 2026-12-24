@@ -10,6 +10,7 @@ of whose lines is placed in space reports them as unavailable.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from threadforge.graph import TopologyGraph
@@ -21,6 +22,7 @@ from threadforge.tables import (
     HYDROTEST_MEDIUM,
     HYDROTEST_MEDIUM_CITE,
     b31_3_345_4_2_test_pressure,
+    infer_flange_class,
 )
 
 ISOLATION_CLASSES = frozenset(
@@ -55,28 +57,27 @@ def is_isolation_tag(graph: TopologyGraph, tag_id: str) -> bool:
     return tag_id in graph.spec_breaks
 
 
+def _first_number(values: Iterable[Any]) -> float | None:
+    """The first value that is a number; a drawing leaves fields blank or writes n/a in them."""
+    for raw in values:
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def pipe_design_pressure(pipe: Pipeline) -> float | None:
     meta = pipe.metadata or {}
-    for key in ("DesignPressure", "design_pressure", "design_pressure_barg"):
-        raw = meta.get(key)
-        if raw not in (None, ""):
-            try:
-                return float(raw)
-            except (TypeError, ValueError):
-                continue
-    return None
+    return _first_number([meta.get(key) for key in ("DesignPressure", "design_pressure", "design_pressure_barg")])
 
 
 def _pipe_design_temp(graph: TopologyGraph, pipe: Pipeline) -> float | None:
     meta = pipe.metadata or {}
-    ga = meta.get("generics") or {}
-    for key in ("design_temp_c", "DesignTemperature", "UpperLimitDesignTemperature"):
-        raw = meta.get(key) or ga.get(key)
-        if raw not in (None, ""):
-            try:
-                return float(raw)
-            except (TypeError, ValueError):
-                continue
+    keys = ("design_temp_c", "DesignTemperature", "UpperLimitDesignTemperature")
+    own = _first_number([source.get(key) for key in keys for source in (meta, meta.get("generics") or {})])
+    if own is not None:
+        return own
     located = graph.metadata.get("nozzle_located_in") or {}
     for endpoint in (pipe.from_tag, pipe.to_tag):
         if not endpoint:
@@ -85,12 +86,9 @@ def _pipe_design_temp(graph: TopologyGraph, pipe: Pipeline) -> float | None:
         eq_id = nz.equipment_id if nz is not None else located.get(endpoint) or endpoint
         tag = graph.tags.get(str(eq_id))
         ga_eq = ((tag.metadata or {}).get("generics") if tag else {}) or {}
-        raw = ga_eq.get("UpperLimitDesignTemperature") or ga_eq.get("DesignTemperature")
-        if raw not in (None, ""):
-            try:
-                return float(raw)
-            except (TypeError, ValueError):
-                continue
+        at_vessel = _first_number([ga_eq.get("UpperLimitDesignTemperature"), ga_eq.get("DesignTemperature")])
+        if at_vessel is not None:
+            return at_vessel
     # A line's pressure may be copied from a vessel chamber; take that chamber's temperature.
     dp = pipe_design_pressure(pipe)
     if dp is not None:
@@ -115,6 +113,22 @@ def _pipe_flange_class(pipe: Pipeline) -> int | None:
         return int(str(raw).replace("#", "").replace("CL", "").replace("Class", "").strip())
     except (TypeError, ValueError):
         return None
+
+
+def line_flange_class(graph: TopologyGraph, pipe: Pipeline) -> tuple[int, str]:
+    """Flange class of a line and where it comes from.
+
+    ``declared`` on the line, ``inferred`` as the lowest B16.5 class that carries its
+    design pressure at its design temperature, or ``assumed`` 150 when neither is known.
+    """
+    declared = _pipe_flange_class(pipe)
+    if declared is not None:
+        return declared, "declared"
+    pressure = pipe_design_pressure(pipe)
+    if pressure is None:
+        return 150, "assumed"
+    temperature = _pipe_design_temp(graph, pipe)
+    return infer_flange_class(pressure, TEST_TEMP_C if temperature is None else temperature), "inferred"
 
 
 def high_low_points(points: list[tuple[float, float, float]]) -> dict[str, list[dict[str, float]]]:

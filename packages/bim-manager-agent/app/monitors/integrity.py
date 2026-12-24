@@ -13,7 +13,7 @@ Four questions, each failing loudly and separately:
 
 Two of these can be unprovable rather than passed. Most IFC exports of this
 vintage carry no ``IfcRelConnectsPorts`` at all, and a project that has supplied
-no access table has no access requirement to check against. Recording those as
+no access rule has no access requirement to check against. Recording those as
 ``unprovable`` rather than ``pass`` is the difference between "we checked and it
 is fine" and "we could not check" -- and only one of those two sentences is true.
 """
@@ -169,7 +169,7 @@ def _access_check(ctx: MonitorContext) -> Check:
         if g != ctx.element_gid
     ]
     scope = [s for s in scope if s is not None]
-    scope = in_range(element, scope, reach_m(ctx))
+    scope = in_range(element, scope, reach_m(ctx, ctx.access_rules))
     moved = translated(element, ctx.vector_mm)
     findings = list(judge_against(moved, scope, ctx.access_rules).values())
     violations = clearance_rules.evaluate(findings, ctx.access_rules)

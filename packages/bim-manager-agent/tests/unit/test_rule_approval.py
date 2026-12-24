@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from app.blocks.clearance_rules import load_rules
 
 from app.ledger import history
 from app.llm.rule_extraction import extract_candidates
@@ -19,6 +18,7 @@ from app.rules.approval import (
     approved_rules,
     candidates_for,
     decide,
+    read_rule_file,
     store_candidates,
     write_rule_file,
 )
@@ -195,10 +195,12 @@ def test_the_rule_file_holds_the_approved_rules_and_passes_the_kit_loader(
 ):
     decide(db, candidates[0], approve=True, reviewer="r")
     path = write_rule_file(db, project.id, tmp_path / "new" / "rules.json")
-    (rule,) = load_rules(path)
+    (rule,) = read_rule_file(path, "clearance")
+    assert read_rule_file(path, "access") == []
     assert (rule.rule_id, rule.min_gap_mm, rule.source.clause) == (candidates[0].rule_id, 400.0, "3.1")
     schema = json.loads(KIT_RULE_SCHEMA.read_text(encoding="utf-8"))
     (raw,) = json.loads(path.read_text(encoding="utf-8"))
+    assert raw.pop("applies_to") == "clearance"
     assert set(raw) == set(schema["properties"]), "the kit's schema allows no other key"
 
 
@@ -220,3 +222,15 @@ def test_the_acceptance_check_agrees():
 
     ok, evidence = a08()
     assert ok, evidence
+
+
+@pytest.mark.parametrize("applies_to", ["clearance", "access"])
+def test_the_person_approving_says_what_the_figure_governs(db, project, candidates, tmp_path, applies_to):
+    decide(db, candidates[0], approve=True, reviewer="r", applies_to=applies_to)
+    path = write_rule_file(db, project.id, tmp_path / "rules.json")
+    found = {kind: [r.rule_id for r in read_rule_file(path, kind)] for kind in ("clearance", "access")}
+    assert found == {"clearance": [], "access": [], applies_to: [candidates[0].rule_id]}
+    assert history(db, "rule_candidate", candidates[0].id)[-1].payload["applies_to"] == applies_to
+    with pytest.raises(ValueError, match="clearance or access"):
+        decide(db, candidates[1], approve=True, reviewer="r", applies_to="slope")
+    assert candidates[1].status == "pending_approval"

@@ -1,48 +1,16 @@
-"""Do the tests actually catch the failures they claim to?
-
-A green suite proves the tests pass. It does not prove they would fail if the
-code were wrong, and a test that cannot fail is a comment with a runtime cost.
-
-Each probe below breaks one specific safety property -- commit on a single zone's
-approval, ignore the retry cap, let a monitor wave everything through -- runs the
-tests that are supposed to notice, and requires them to go red. A probe whose
-tests stay green is a *survivor*, and a survivor is a hole in the suite, reported
-by name.
+"""One safety property at a time, broken on purpose: its tests must notice.
 
 Run: python scripts/mutation_probes.py
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT.parents[1] / "scripts"))
 
-#: Written while a mutation is applied, removed when it is restored. If a run is
-#: killed mid-probe -- a timeout, a Ctrl-C -- the finally clause never runs and a
-#: deliberately sabotaged module is left on disk. That happened once here: a
-#: monitor sat with its comparison stubbed out to [], [] and the next run
-#: reported the probe as a stale anchor rather than as the emergency it was.
-#: The marker turns a silent sabotage into a refusal to start.
-IN_FLIGHT = ROOT / ".mutation_in_flight"
-
-
-@dataclass
-class Probe:
-    name: str
-    target: str
-    find: str
-    replace: str
-    tests: list[str]
-    breaks: str
-
-    @property
-    def path(self) -> Path:
-        return ROOT / self.target
-
+from mutation import Probe, run  # noqa: E402
 
 PROBES = [
     Probe(
@@ -235,6 +203,30 @@ PROBES = [
         tests=["tests/acceptance/test_project_rules.py"],
         breaks="a reviewer's edit would be judged by a different rule table than the ingest",
     ),
+    Probe(
+        name="monitors_look_less_far_than_the_rules_reach",
+        target="app/monitors/geometry.py",
+        find="    return widest + travel",
+        replace="    return max(widest, travel)  # MUTANT",
+        tests=["tests/unit/test_judgement_rules.py"],
+        breaks="a move could end too close to something nobody had looked at",
+    ),
+    Probe(
+        name="access_judged_only_as_far_as_the_clearance_rules_reach",
+        target="app/monitors/integrity.py",
+        find="reach_m(ctx, ctx.access_rules)",
+        replace="reach_m(ctx)",
+        tests=["tests/unit/test_judgement_rules.py"],
+        breaks="a wide access rule would only be checked against the nearest elements",
+    ),
+    Probe(
+        name="an_access_rule_is_applied_as_a_clearance",
+        target="app/rules/approval.py",
+        find='                if record.get("applies_to", GOVERNS_CLEARANCE) == applies_to',
+        replace="                if True  # MUTANT",
+        tests=["tests/unit/test_rule_approval.py", "tests/acceptance/test_project_rules.py"],
+        breaks="room to reach a panel would be reported as a clash between services",
+    ),
 ]
 
 #: Probes whose tests are expected to stay green. A control that goes red means
@@ -242,81 +234,5 @@ PROBES = [
 CONTROLS = {"inert_control"}
 
 
-def restore_from_marker() -> str | None:
-    """Undo a mutation left behind by a killed run. Returns what it repaired."""
-    if not IN_FLIGHT.exists():
-        return None
-    payload = json.loads(IN_FLIGHT.read_text(encoding="utf-8"))
-    target = ROOT / payload["target"]
-    target.write_text(payload["source"], encoding="utf-8", newline=chr(10))
-    IN_FLIGHT.unlink()
-    return f"{payload['probe']} in {payload['target']}"
-
-
-def run_tests(tests: list[str]) -> tuple[bool, str]:
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", *tests, "-q", "-x", "-p", "no:cacheprovider"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-    )
-    return result.returncode == 0, result.stdout[-400:]
-
-
-def main() -> int:
-    repaired = restore_from_marker()
-    if repaired:
-        print(f"RECOVERED a mutation left by a killed run: {repaired}")
-        print("         Re-run to get a clean result.")
-        return 1
-
-    survivors, controls_failed, killed = [], [], []
-
-    for probe in PROBES:
-        source = probe.path.read_text(encoding="utf-8")
-        if probe.find not in source:
-            print(f"SKIP  {probe.name}: anchor not found in {probe.target}")
-            survivors.append(f"{probe.name} (anchor missing -- probe is stale)")
-            continue
-
-        IN_FLIGHT.write_text(
-            json.dumps({"probe": probe.name, "target": probe.target, "source": source}),
-            encoding="utf-8",
-        )
-        probe.path.write_text(source.replace(probe.find, probe.replace, 1), encoding="utf-8")
-        try:
-            passed, tail = run_tests(probe.tests)
-        finally:
-            probe.path.write_text(source, encoding="utf-8")
-            IN_FLIGHT.unlink(missing_ok=True)
-
-        is_control = probe.name in CONTROLS
-        if is_control:
-            if passed:
-                print(f"OK    {probe.name} (control: suite still green, as expected)")
-            else:
-                controls_failed.append(probe.name)
-                print(f"BAD   {probe.name}: control probe turned the suite red\n{tail}")
-            continue
-
-        if passed:
-            survivors.append(probe.name)
-            print(f"ALIVE {probe.name}: tests stayed green.\n      Undetected: {probe.breaks}")
-        else:
-            killed.append(probe.name)
-            print(f"KILL  {probe.name}: caught. ({probe.breaks})")
-
-    real = [p for p in PROBES if p.name not in CONTROLS]
-    print(f"\n{len(killed)}/{len(real)} mutants killed; {len(survivors)} survived.")
-    if survivors:
-        print("Survivors are holes in the suite:")
-        for s in survivors:
-            print(f"  - {s}")
-    if controls_failed:
-        print(f"Control probes misbehaved: {controls_failed}")
-
-    return 1 if (survivors or controls_failed) else 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run(ROOT, PROBES, CONTROLS))

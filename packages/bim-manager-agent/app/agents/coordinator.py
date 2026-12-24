@@ -56,7 +56,12 @@ from app.monitors import (
     run_all,
     unprovable_across,
 )
-from app.rules.approval import write_rule_file
+from app.rules.approval import (
+    GOVERNS_ACCESS,
+    GOVERNS_CLEARANCE,
+    read_rule_file,
+    write_rule_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -108,13 +113,26 @@ def load_project_rules(
 
         rules.extend(load_public_rules())
     if extra_path:
-        if not Path(extra_path).is_file():
-            raise RuleFileMissing(
-                f"the project rules this model version was judged with are missing ({extra_path}); "
-                "upload the model again to judge it with the rules approved now"
-            )
-        rules.extend(clearance_rules.load_rules(str(extra_path)))
+        rules.extend(read_rule_file(_existing(extra_path), GOVERNS_CLEARANCE))
     return rules
+
+
+def load_access_rules(rules_path: str | Path | None) -> list[Any]:
+    """The access room the project's approved rules require around its elements.
+
+    Only a project can say this: neither the kit nor the public table has an
+    access rule. With none, the access check answers ``unprovable``.
+    """
+    return read_rule_file(_existing(rules_path), GOVERNS_ACCESS) if rules_path else []
+
+
+def _existing(rules_path: str | Path) -> str | Path:
+    if not Path(rules_path).is_file():
+        raise RuleFileMissing(
+            f"the project rules this model version was judged with are missing ({rules_path}); "
+            "upload the model again to judge it with the rules approved now"
+        )
+    return rules_path
 
 
 class Coordinator:
@@ -186,6 +204,7 @@ class Coordinator:
                 )
             )
         rules = load_project_rules(model_version.rules_path)
+        access_rules = load_access_rules(model_version.rules_path)
         # The alias table is applied inside load_model so that every later load
         # of this version -- resolver, review, worker -- sees the same systems.
         # An argument overrides; otherwise keep whatever the row already carries.
@@ -208,7 +227,7 @@ class Coordinator:
                 "judged. Export it again with its building and MEP elements and their geometry."
             )
         alias_report = model.alias_report
-        never_applied = unreachable_rules(rules, model.elements)
+        never_applied = unreachable_rules([*rules, *access_rules], model.elements)
         if never_applied:
             log.warning(
                 "%d rule(s) reference systems absent from this model and were never applied: %s",
@@ -282,13 +301,15 @@ class Coordinator:
             "project_rules": [
                 {
                     "rule_id": r.rule_id,
+                    "applies_to": applies_to,
                     "systems": f"{r.system_a} <-> {r.system_b}",
                     "min_gap_mm": r.min_gap_mm,
                     "axis": r.axis,
                     "doc": r.source.doc,
                     "clause": r.source.clause,
                 }
-                for r in clearance_rules.load_rules(model_version.rules_path)
+                for applies_to in (GOVERNS_CLEARANCE, GOVERNS_ACCESS)
+                for r in read_rule_file(model_version.rules_path, applies_to)
             ],
             "rules_unverified": sorted({r.rule_id for r in rules} & _unverified_ids()),
             "rules_withheld_for_scope": _withheld_for_scope(),
@@ -533,6 +554,7 @@ class Coordinator:
             buffer_gids=buf,
             neighbour_zone_gids=neighbours,
             rules=rules,
+            access_rules=load_access_rules(mv.rules_path if mv else None),
             store=self.store,
             stream=mv.speckle_stream if mv else None,
             max_attempts=self.settings.max_attempts_per_clash,
@@ -694,6 +716,7 @@ class Coordinator:
                 clash.id, False, "the model version this clash belongs to no longer exists"
             )
         vector = as_vector3(proposal.move_vector)
+        access_rules = load_access_rules(mv.rules_path)
         monitors_payload: dict[str, dict] = {}
         zone_verdicts: dict[str, str] = {}
         unprovable: set[str] = set()
@@ -709,6 +732,7 @@ class Coordinator:
                 buffer_gids=buf,
                 neighbour_zone_gids=neighbours_of(plan, plans, buf),
                 rules=rules,
+                access_rules=access_rules,
                 store=self.store,
                 stream=mv.speckle_stream if mv else None,
                 partner_gid=clash.partner_of(proposal.element_gid),
@@ -855,6 +879,7 @@ class Coordinator:
         mv = self.session.get(ModelVersion, model_version_id)
         if rules is None:
             rules = load_project_rules(mv.rules_path if mv else None)
+        access_rules = load_access_rules(mv.rules_path if mv else None)
         plans = self._plans_for(model_version_id)
         rebased: list[str] = []
 
@@ -899,6 +924,7 @@ class Coordinator:
                     buffer_gids=buf,
                     neighbour_zone_gids=neighbours,
                     rules=rules,
+                    access_rules=access_rules,
                     store=self.store,
                     stream=mv.speckle_stream if mv else None,
                     partner_gid=clash.partner_of(proposal.element_gid),

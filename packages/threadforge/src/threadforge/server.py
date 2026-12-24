@@ -11,14 +11,15 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from threadforge import agent_tools
 from threadforge._paths import PUBLIC_FIXTURES_DIR, default_openapi_path, default_output_dir
 from threadforge.guards import (
+    IFC_SIGNATURE,
     GuardError,
     check_upload_size,
     client_input_file,
@@ -244,6 +245,8 @@ READ_TOOLS = frozenset(
         "co_activity_check",
         "maturity_check",
         "dexpi_coverage",
+        "release_iwps",
+        "attach_obstacles",
     }
 )
 # Of those, the ones that do write a file when this argument asks for it.
@@ -263,8 +266,8 @@ def require_write(principal: Principal = Depends(require_auth)) -> Principal:
 
 # Tool arguments that name a file or a folder on this server. Whoever adds a tool
 # with another one adds it here (tests/test_server_isolation.py fails until then).
-INPUT_FILE_ARGS = {"ingest_dexpi": "path", "attach_schedule": "path"}
-OUTPUT_DIR_ARGS = {"export_artefacts": "output_dir"}
+INPUT_FILE_ARGS = {"ingest_dexpi": "path", "attach_schedule": "path", "attach_obstacles": "path"}
+OUTPUT_DIR_ARGS = {"export_artefacts": "output_dir", "export_documents": "output_dir"}
 
 
 class ClientSession:
@@ -304,9 +307,10 @@ class JobCreate(BaseModel):
     path: str | None = None
     schedule: str | None = None
     job_key: str | None = None
+    documents: list[Literal["ifc", "dxf", "pdf", "xlsx", "mto", "weld", "schedule"]] = []
 
 
-def _run_job(job_id: str, fixture: str | None, path: str | None, schedule: str | None) -> None:
+def _run_job(job_id: str, fixture: str | None, path: str | None, schedule: str | None, documents: Sequence[str] = ()) -> None:
     url = current_db_url()
     put_job(url, job_id, "running")
     append_job_event(url, job_id, "running", {})
@@ -320,6 +324,8 @@ def _run_job(job_id: str, fixture: str | None, path: str | None, schedule: str |
             if schedule:
                 agent_tools.attach_schedule(path=schedule)
             result = agent_tools.export_artefacts(output_dir=str(out))
+            if documents:
+                result["documents"] = agent_tools.export_documents(list(documents), output_dir=str(out))["artefacts"]
         hashes: dict[str, str] = {}
         for p in out.rglob("*"):
             if p.is_file() and p.name != "registry.db":
@@ -433,7 +439,7 @@ def create_app() -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         append_audit(current_db_url(), principal.role, f"tool:{name}", name, {"ok": True})
-        if name == "export_artefacts" and isinstance(result, dict):
+        if name in OUTPUT_DIR_ARGS and isinstance(result, dict):
             out = session.tools.output_dir
             hashes: dict[str, str] = {}
             if out.exists():
@@ -462,7 +468,7 @@ def create_app() -> FastAPI:
         put_job(url, job_id, "queued", job_key=body.job_key)
         append_job_event(url, job_id, "queued", {})
         append_audit(url, principal.role, "job.create", job_id, {"job_key": body.job_key})
-        _EXECUTOR.submit(_run_job, job_id, fixture, path, schedule)
+        _EXECUTOR.submit(_run_job, job_id, fixture, path, schedule, body.documents)
         return {"id": job_id, "job_id": job_id, "status": "queued"}
 
     @app.get("/jobs/{job_id}")
@@ -518,10 +524,12 @@ def create_app() -> FastAPI:
         data = await request.body()
         try:
             check_upload_size(len(data))
-            reject_xml_bomb(data)
+            suffix = ".ifc" if data.lstrip().startswith(IFC_SIGNATURE) else ".xml"
+            if suffix == ".xml":
+                reject_xml_bomb(data)
         except GuardError as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
-        dest = _uploads_dir() / f"{uuid.uuid4().hex}.xml"
+        dest = _uploads_dir() / f"{uuid.uuid4().hex}{suffix}"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         append_audit(current_db_url(), principal.role, "upload", str(dest), {"n": len(data)})

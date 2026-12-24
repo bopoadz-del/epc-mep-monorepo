@@ -20,6 +20,8 @@ from typing import Any
 from threadforge._paths import default_output_dir
 from threadforge.cascade import CascadeEngine
 from threadforge.clash import generate_clash_report
+from threadforge.exporters.documents import FORMATS, write_documents
+from threadforge.exporters.ifc_in import attach_ifc_obstacles
 from threadforge.generators import (
     build_test_packs as _gen_build_test_packs,
 )
@@ -45,6 +47,7 @@ from threadforge.ingest_dexpi import (
     load_fixture,
     parse_dexpi_xml,
 )
+from threadforge.iwp_release import apply_iwp_release, record_readiness
 from threadforge.maturity import assess_maturity, mark_stage_done
 from threadforge.maturity import maturity_check as _maturity_check
 from threadforge.models import (
@@ -54,6 +57,7 @@ from threadforge.models import (
     StageStatus,
     WPType,
 )
+from threadforge.routing import generate_routes_astar
 from threadforge.schedule_4d import Schedule4D
 
 
@@ -272,13 +276,14 @@ def look_ahead(
     from_date: str | None = None,
     disciplines: list[str] | None = None,
     export_csv: bool = False,
+    released_only: bool = False,
 ) -> dict[str, Any]:
-    """List WPs/activities in the look-ahead window (optional discipline filter + CSV)."""
+    """List WPs/activities in the look-ahead window (by discipline, or only the released IWPs; optional CSV)."""
     session = current_session()
     if session.schedule is None:
         raise RuntimeError("No schedule — call attach_schedule first")
     result = session.schedule.look_ahead(
-        weeks=weeks, from_date=from_date, disciplines=disciplines
+        weeks=weeks, from_date=from_date, disciplines=disciplines, released_only=released_only
     )
     if export_csv:
         out = session.output_dir / "schedule" / "look_ahead.csv"
@@ -298,6 +303,7 @@ def co_activity_check(
     if session.schedule is None:
         raise RuntimeError("No schedule — call attach_schedule first")
     result = session.schedule.co_activity_check(disciplines=disciplines)
+    result["by_day"] = session.schedule.conflicts_by_day(disciplines=disciplines)["days"]
     if export_report:
         out = session.output_dir / "schedule" / "co_activity_report.json"
         session.schedule.export_co_activity_report(out, disciplines=disciplines)
@@ -328,6 +334,53 @@ def export_artefacts(output_dir: str | Path | None = None) -> dict[str, Any]:
     out = Path(output_dir) if output_dir else session.output_dir
     session.output_dir = out
     return {"ok": True, **export_all_piping_artefacts(graph, out)}
+
+
+def export_documents(formats: list[str] | None = None, output_dir: str | Path | None = None) -> dict[str, Any]:
+    """Write IFC, DXF, PDF, XLSX, MTO, weld/NDT and schedule (XER + MS Project) files; all of them by default."""
+    session = current_session()
+    graph = _require_graph()
+    out = Path(output_dir) if output_dir else session.output_dir
+    session.output_dir = out
+    if formats is None:
+        scheduled = session.schedule is not None and bool(session.schedule.activities)
+        formats = [name for name in FORMATS if name != "schedule" or scheduled]
+    written = write_documents(graph, session.schedule, formats, out)
+    return {
+        "ok": True,
+        "formats": formats,
+        "output_dir": str(out),
+        "artefacts": [art.model_dump(mode="json", exclude={"payload"}) for art in written],
+    }
+
+
+def release_iwps(readiness: dict[str, dict[str, bool]] | None = None) -> dict[str, Any]:
+    """Record what is ready per IWP (materials_on_site, drawings_ifc, scaffold, permit) and list the released ones."""
+    graph = _require_graph()
+    if not any(wp.wp_type == WPType.IWP for wp in graph.work_packages.values()):
+        raise RuntimeError("No IWPs — call build_work_packages first")
+    for iwp_id, stated in (readiness or {}).items():
+        wp = graph.work_packages.get(iwp_id)
+        if wp is None or wp.wp_type != WPType.IWP:
+            raise ValueError(f"no IWP {iwp_id!r}")
+        record_readiness(wp, stated)
+    return {"ok": True, **apply_iwp_release(graph)}
+
+
+def attach_obstacles(path: str | Path) -> dict[str, Any]:
+    """Load existing steel and equipment from an IFC file, and route every line again to clear them."""
+    graph = _require_graph()
+    found = attach_ifc_obstacles(graph, path)
+    if found["wall"]:
+        raise ValueError(f"{Path(path).name}: only IFC files can be read as obstacles")
+    routes = generate_routes_astar(graph)
+    return {
+        "ok": True,
+        "schema": found["schema"],
+        "structure_count": found["structure_count"],
+        "equipment_count": found["equipment_count"],
+        "message": routes.message,
+    }
 
 
 def clash_check(clearance: float = 0.025) -> dict[str, Any]:
@@ -447,6 +500,9 @@ TOOL_REGISTRY: dict[str, Any] = {
     "maturity_check": maturity_check,
     "run_pipeline_stage": run_pipeline_stage,
     "export_artefacts": export_artefacts,
+    "export_documents": export_documents,
+    "release_iwps": release_iwps,
+    "attach_obstacles": attach_obstacles,
     "dexpi_coverage": dexpi_coverage,
     "clash_check": clash_check,
 }

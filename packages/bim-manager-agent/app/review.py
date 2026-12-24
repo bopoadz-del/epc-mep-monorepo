@@ -35,7 +35,12 @@ def _zone_clashes(db: Session, zone: Zone) -> list[Clash]:
 
 def _re_monitor(db: Session, zone: Zone, edits: list[Any]) -> list[dict[str, Any]]:
     """Run the reviewer's own vectors through the full monitor set."""
-    from app.agents.coordinator import Coordinator, RuleFileMissing, load_project_rules
+    from app.agents.coordinator import (
+        Coordinator,
+        RuleFileMissing,
+        load_access_rules,
+        load_project_rules,
+    )
     from app.agents.zone_resolver import as_vector3
     from app.agents.zoning import buffer_gids, neighbours_of
     from app.kit.engine import load_model
@@ -54,6 +59,7 @@ def _re_monitor(db: Session, zone: Zone, edits: list[Any]) -> list[dict[str, Any
 
     try:
         rules = load_project_rules(mv.rules_path)
+        access_rules = load_access_rules(mv.rules_path)
     except RuleFileMissing as exc:
         raise Conflict(str(exc), {"model_version_id": mv.id}) from exc
     model = load_model(mv.ifc_path, cache_dir=coordinator._cache_dir(), aliases_path=mv.aliases_path)
@@ -87,6 +93,7 @@ def _re_monitor(db: Session, zone: Zone, edits: list[Any]) -> list[dict[str, Any
             buffer_gids=buf,
             neighbour_zone_gids=neighbours,
             rules=rules,
+            access_rules=access_rules,
             store=coordinator.store,
             stream=mv.speckle_stream,
             partner_gid=clash.partner_of(proposal.element_gid),

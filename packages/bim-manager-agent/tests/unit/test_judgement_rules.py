@@ -1,16 +1,25 @@
 """One test per rule of the judgement, each on a case where only that rule decides."""
 from __future__ import annotations
 
+import random
 from types import SimpleNamespace
 
 import pytest
 
+import app.agents.zone_resolver as zone_resolver
+import app.monitors.boundary as boundary_monitor
+import app.monitors.geometry as geometry_monitor
+import app.monitors.integrity as integrity_monitor
 from app.agents.coordinator import Coordinator, load_project_rules
 from app.agents.zone_resolver import ZoneResolver
 from app.agents.zoning import DEDICATED_CORRIDOR, DEDICATED_RISER, ZonePlan, buffer_gids, plan_zones
+from app.blocks import clearance_rules
 from app.kit.engine import candidate_pairs, load_model, translated
 from app.models import Clash, Zone
 from app.monitors import GeometryMonitor, MonitorContext
+from app.monitors.base import Check, MonitorResult
+from app.monitors.boundary import BoundaryMonitor
+from app.monitors.integrity import IntegrityMonitor
 from app.pipeline import run_pipeline
 from tests.conftest import ALIASES, make_model_version
 from tests.fixtures.build_fixtures import BoxSpec, build
@@ -308,3 +317,141 @@ def test_a_rule_may_name_every_system_an_element_can_be_given():
     systems = rule_systems()
     assert {a["system"] for a in DEFAULT_ALIASES} | {"structure"} <= set(systems)
     assert "*" not in systems
+
+
+# -- a move is judged against everything it could reach -------------------------
+def _rules(gap_mm: float, a: str = "ventilation", b: str = "*"):
+    source = {"doc": "spec", "clause": "1", "text_hash": "h"}
+    return clearance_rules.load_rules(
+        [{"rule_id": "R", "system_a": a, "system_b": b, "min_gap_mm": gap_mm, "axis": "any",
+          "precedence": "project_spec", "source": source}]
+    )
+
+
+def _context(model, vector, rules, *, zone=(), buffer=(), neighbour=(), access_rules=()):
+    gids = {name: [_named(model, n).global_id for n in names]
+            for name, names in (("zone", zone), ("buffer", buffer), ("neighbour", neighbour))}
+    return MonitorContext(
+        model=model, element_gid=_named(model, "MOVES").global_id, vector_mm=vector, zone_key="z",
+        zone_gids=gids["zone"], buffer_gids=gids["buffer"],
+        neighbour_zone_gids={"next": gids["neighbour"]} if neighbour else {},
+        rules=rules, access_rules=list(access_rules),
+    )
+
+
+def _status(result, check: str) -> str:
+    return next(c.status for c in result.checks if c.name == check)
+
+
+@pytest.mark.parametrize(
+    ("gap_mm", "vector", "clear_mm", "breached"),
+    [
+        # Only the length of the move brings the other duct near.
+        (10.0, (1500.0, 0, 0), 1505.0, True), (10.0, (0, -1500.0, 0), 1505.0, True),
+        (10.0, (0, 0, 1500.0), 1505.0, True),
+        # Only the width of the rule does.
+        (900.0, (50.0, 0, 0), 930.0, True), (900.0, (0, -50.0, 0), 930.0, True), (900.0, (0, 0, 50.0), 930.0, True),
+        # It takes both.
+        (600.0, (700.0, 0, 0), 1250.0, True), (600.0, (0, 0, 700.0), 1250.0, True),
+        # And past both it is out of reach.
+        (600.0, (700.0, 0, 0), 1350.0, False), (600.0, (0, 0, 700.0), 1350.0, False),
+    ],
+)
+@pytest.mark.parametrize("seen_as", ["zone", "buffer", "neighbour"])
+def test_a_move_is_judged_against_all_it_can_reach(load, gap_mm, vector, clear_mm, breached, seen_as):
+    """``clear_mm`` is the free distance ahead of the move, before it is made."""
+    ahead = [0.0, 0.0, 0.0]
+    axis = max(range(3), key=lambda i: abs(vector[i]))
+    ahead[axis] = (0.4 + clear_mm / 1000.0) * (1 if vector[axis] > 0 else -1)
+    at = (10.0, 10.0, 5.0)
+    model = load(
+        BoxSpec("ventilation duct MOVES", "IfcFlowSegment", *at, 0.4, 0.4, 0.4),
+        BoxSpec("electric cable tray OTHER", "IfcFlowSegment",
+                *(p + s for p, s in zip(at, ahead, strict=True)), 0.4, 0.4, 0.4),
+    )
+    rules = _rules(gap_mm)
+    where = {seen_as: ["OTHER"]}
+    expected = "fail" if breached else "pass"
+    if seen_as == "neighbour":
+        result = BoundaryMonitor().run(_context(model, vector, rules, **where))
+        assert _status(result, "nothing_pushed_into_neighbour") == expected
+        return
+    assert _status(GeometryMonitor().run(_context(model, vector, rules, **where)), "no_new_clash") == expected
+    integrity = IntegrityMonitor()
+    assert _status(integrity.run(_context(model, vector, rules, **where)), "clearances_satisfied") == expected
+    # The access rule is the wide one here, and no clearance rule comes near its width.
+    judged = integrity.run(_context(model, vector, _rules(1.0), access_rules=rules, **where))
+    assert _status(judged, "access_preserved") == expected
+
+
+def test_leaving_distant_elements_out_never_changes_a_verdict(load, monkeypatch):
+    """The monitors skip what is out of reach. Against a crowd, skipping nothing says the same."""
+    rng = random.Random(7)
+    crowd = [
+        BoxSpec(f"{rng.choice(['electric cable tray', 'gas pipe', 'vuilwater afvoer'])} N{i:02d}", "IfcFlowSegment",
+                *(rng.uniform(-3.0, 3.0) for _ in range(3)), *(rng.uniform(0.1, 0.5) for _ in range(3)))
+        for i in range(24)
+    ]
+    model = load(BoxSpec("ventilation duct MOVES", "IfcFlowSegment", 0, 0, 0, 0.4, 0.4, 0.4), *crowd)
+    names = [f"N{i:02d}" for i in range(24)]
+    rules, access = _rules(300.0), _rules(700.0)
+    vectors = [tuple(rng.uniform(-1500.0, 1500.0) for _ in range(3)) for _ in range(12)]
+    monitors = [GeometryMonitor(), IntegrityMonitor(), BoundaryMonitor()]
+
+    def judged():
+        out = []
+        for vector in vectors:
+            ctx = _context(
+                model, vector, rules, zone=names[:8], buffer=names[8:16], neighbour=names[16:], access_rules=access
+            )
+            for monitor in monitors:
+                for check in monitor.run(ctx).checks:
+                    out.append((vector, monitor.name, check.name, check.status, check.data))
+        return out
+
+    filtered = judged()
+    for module in (geometry_monitor, boundary_monitor, integrity_monitor):
+        monkeypatch.setattr(module, "in_range", lambda subject, others, pad_m: list(others))
+    assert filtered == judged()
+    statuses = {(name, status) for _, _, name, status, _ in filtered}
+    for check in ("no_new_clash", "clearances_satisfied", "access_preserved", "nothing_pushed_into_neighbour"):
+        assert {(check, "fail"), (check, "pass")} <= statuses, f"the crowd never decides {check}"
+
+
+# -- what a refusal teaches the next attempt --------------------------------------
+class _Refuses:
+    """A monitor that refuses every move and remembers what it was shown."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.shown: list[tuple[float, float, float]] = []
+
+    def run(self, ctx: MonitorContext) -> MonitorResult:
+        self.shown.append(ctx.vector_mm)
+        return MonitorResult.from_checks(self.name, [Check("no", "fail", "no")])
+
+
+@pytest.mark.parametrize(
+    ("refused_by", "tried"),
+    [
+        # A neighbour in the way is still in the way a little further on: turn round.
+        ("boundary", [(100.0, 0.0, 0.0), (-100.0, 0.0, 0.0), (10.0, -200.0, 0.0)]),
+        # Any other refusal may end one step further along the same heading.
+        ("geometry", [(100.0, 0.0, 0.0), (200.0, 0.0, 0.0), (300.0, 20.0, 0.0)]),
+    ],
+)
+def test_only_a_neighbours_refusal_rules_out_a_direction(monkeypatch, refused_by, tried):
+    moves = [(100.0, 0, 0), (200.0, 0, 0), (300.0, 20.0, 0), (-100.0, 0, 0), (-150.0, 0, 0),
+             (10.0, -200.0, 0), (0, 0, 50.0)]
+    monkeypatch.setattr(zone_resolver.clash_resolver, "candidate_moves", lambda *_: [("offset", m) for m in moves])
+    elements = {g: SimpleNamespace(global_id=g, bbox=None, discipline="mep") for g in ("a", "b")}
+    monitor = _Refuses(refused_by)
+    resolver = ZoneResolver(
+        zone_id="z", zone_key="z", model=SimpleNamespace(element=elements.get), zone_gids=["a"], buffer_gids=[],
+        neighbour_zone_gids={}, rules=[], monitors=[monitor],
+    )
+    clash = SimpleNamespace(id="c", clash_key="k", a_gid="a", b_gid="b", kind="hard", required_gap_mm=0.0, rule_id=None)
+    outcome = resolver.resolve_clash(clash)
+    assert monitor.shown == tried
+    assert (outcome.verdict, outcome.attempt) == ("escalated", 3)
+    assert [tuple(a["vector_mm"]) for a in outcome.alternatives] == tried

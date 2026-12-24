@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from threadforge import agent_tools, server
 from threadforge._paths import FIXTURES_DIR
+from threadforge.exporters.ifc_in import public_rack_path
 from threadforge.guards import reset_rate_limits
 
 PLANT_A, PLANT_B = "sample_pid.xml", "sample_pid_rich.xml"
@@ -252,6 +253,8 @@ def test_tools_open_to_read_access_write_no_file(tmp_path):
     arguments = {
         "ingest_dexpi": {"path": PLANT_B},
         "attach_schedule": {"path": str(FIXTURES_DIR / "sample_schedule.json")},
+        "attach_obstacles": {"path": public_rack_path()},
+        "build_work_packages": {},
     }
     readers = sorted(server.READ_TOOLS)
     readers.sort(key=lambda n: list(arguments).index(n) if n in arguments else len(arguments))
@@ -275,3 +278,28 @@ def test_reviewer_still_only_reads_results(user):
     assert rev.get(f"/jobs/{job_id}/artefacts/quantities").status_code == 200
     assert rev.tool("query_graph").status_code == 403
     assert rev.post("/jobs", json={"fixture": PLANT_A}).status_code == 403
+
+
+def test_every_job_has_a_session_of_its_own(user, data, monkeypatch):
+    """Two jobs may run at once, so neither may work on the process's shared plant."""
+    seen = []
+    ingest = agent_tools.ingest_dexpi
+
+    def watched(path=None):
+        seen.append((agent_tools.current_session(), agent_tools.current_session().output_dir))
+        return ingest(path=path)
+
+    monkeypatch.setattr(agent_tools, "ingest_dexpi", watched)
+    jobs = [user("bob").finished_job(fixture=plant) for plant in (PLANT_A, PLANT_B)]
+    (first, folder_a), (second, folder_b) = seen
+    assert first is not second
+    assert agent_tools.SESSION not in (first, second)
+    assert [folder_a, folder_b] == [data / "jobs" / job for job in jobs]
+
+
+@pytest.mark.parametrize(("size", "status"), [(2 * 1024 * 1024 + 1, 413), (2 * 1024 * 1024 - 1024, 200)])
+def test_an_upload_is_limited_to_two_mebibytes(user, size, status):
+    drawing = b"<PlantModel>" + b" " * (size - 25) + b"</PlantModel>"
+    assert len(drawing) == size
+    response = user("ann").post("/upload", files={"file": ("p.xml", drawing, "application/xml")})
+    assert response.status_code == status, response.text

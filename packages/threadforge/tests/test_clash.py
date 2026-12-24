@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from threadforge.clash import (
     capsule_aabb,
-    capsule_capsule,
-    capsule_cylinder,
     clash_check,
     generate_clash_report,
     segment_distance,
@@ -39,19 +37,12 @@ def test_segment_distance_contained_point():
     assert abs(d) < 1e-9
 
 
-def test_capsule_capsule_hard():
-    # Radii 0.3 + 0.3, centreline 0.5 apart → penetration 0.1
-    r = capsule_capsule((0, 0, 0), (10, 0, 0), 0.3, (0, 0.5, 0), (10, 0.5, 0), 0.3)
-    assert r["hard"] is True
-    assert abs(r["penetration"] - 0.1) < 1e-9
-
-
-def test_capsule_aabb_and_cylinder():
-    box = (4.0, -1.0, -1.0, 6.0, 1.0, 1.0)
-    hit = capsule_aabb((0, 0, 0), (10, 0, 0), 0.1, box)
-    assert hit["hard"] is True
-    cyl = capsule_cylinder((0, 0, 0), (10, 0, 0), 0.2, (5, 0.3, 0), (5, 0.3, 5), 0.2)
-    assert cyl["distance"] < 0.35
+def test_capsule_against_a_box():
+    box = (4.0, -1.0, 2.0, 6.0, 1.0, 3.0)
+    touching = capsule_aabb((0, 0, 0), (10, 0, 0), 2.0, box)
+    assert (touching["distance"], touching["hard"]) == (2.0, False)
+    hit = capsule_aabb((0, 0, 0), (10, 0, 0), 2.25, box)
+    assert (hit["penetration"], hit["hard"]) == (0.25, True)
 
 
 def test_clash_check_crossing_fixture():

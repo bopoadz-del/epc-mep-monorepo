@@ -3,7 +3,8 @@
 Quantities (cited tables):
 - pipe m, kg — developed length × ASME B36.10M kg/m (ρ = 7850 kg/m³)
 - fittings count — non-PIPE/WELD/SUPPORT components on the spool
-- flanges / bolts / gaskets — B16.5 bolt count per flange pair
+- flanges / bolts / gaskets — two flanges, one gasket and the B16.5 bolts of the
+  line's class per joint; a line whose bolts are not tabulated is in ``bolts_not_listed``
 - supports by MSS SP-58 type
 - paint / insulation m² — π × OD (or OD+2t_ins) × length
 
@@ -16,11 +17,12 @@ import math
 import uuid
 from typing import Any
 
-from eng_common.pipe_sizes import outside_diameter_mm
+from eng_common.pipe_sizes import outside_diameter_mm, size_basis
 from threadforge.clash import line_insulation_mm
 from threadforge.graph import TopologyGraph
+from threadforge.hydrotest import line_flange_class
 from threadforge.models import Discipline, WPType
-from threadforge.tables import flange_bolts, mass_per_m
+from threadforge.tables import flange_bolts, mass_per_m, wall_basis
 
 RECONCILE_TOL = 0.001  # ±0.1 %
 
@@ -115,7 +117,8 @@ def _spool_qty(
     schedule: str,
     insulation_mm: float,
     supports: list[dict[str, Any]],
-    n_flange: int,
+    joints: int,
+    bolts_per_joint: int,
 ) -> dict[str, Any]:
     q = _blank_qty()
     length = float(spool.get("length_m") or 0.0)
@@ -123,11 +126,9 @@ def _spool_qty(
     q["pipe_m"] = length
     q["pipe_kg"] = length * kg_m
     q["fittings_count"] = len(spool.get("fittings") or [])
-    q["flanges"] = n_flange
-    bolts, _dia = flange_bolts(bore, 150)
-    pairs = max(n_flange // 2, 1 if n_flange else 0)
-    q["bolts"] = pairs * bolts
-    q["gaskets"] = pairs
+    q["flanges"] = 2 * joints
+    q["bolts"] = joints * bolts_per_joint
+    q["gaskets"] = joints
     od = outside_diameter_mm(bore) / 1000.0
     q["paint_m2"] = math.pi * od * length
     if insulation_mm > 0:
@@ -141,7 +142,7 @@ def _spool_qty(
 
 
 def build_mto(graph: TopologyGraph) -> dict[str, Any]:
-    from threadforge.generators import build_work_packages, get_spool_report, write_pcf_text
+    from threadforge.generators import build_work_packages, flanged_joints, get_spool_report, write_pcf_text
 
     if not graph.work_packages:
         build_work_packages(graph)
@@ -159,22 +160,21 @@ def build_mto(graph: TopologyGraph) -> dict[str, Any]:
         ins = line_insulation_mm(pipe)
         route = graph.routes.get(lid) or {}
         supports = list(route.get("supports_mss") or route.get("supports") or [])
-        n_flange = sum(
-            1
-            for cid in pipe.component_tags
-            if "FLG" in cid.upper()
-            or "FLANGE" in cid.upper()
-            or (
-                cid in graph.tags
-                and (graph.tags[cid].engineering.component_class or "").upper().startswith("FLANGE")
-            )
-        )
+        joints = flanged_joints(graph, pipe)
+        flange_class, class_basis = line_flange_class(graph, pipe)
+        bolting = flange_bolts(pipe.nominal_bore, flange_class)
+        basis = {
+            "bore_basis": size_basis(pipe.nominal_bore),
+            "wall_basis": wall_basis(pipe.nominal_bore, schedule),
+            "flange_class": flange_class,
+            "flange_class_basis": class_basis,
+        }
         iwp_id, cwp_id = _assign_line_wp(graph, lid)
         line_q = _blank_qty()
         spools = list(rep.get("spools") or [])
         used_sup: set[int] = set()
         for i, sp in enumerate(spools):
-            take_fl = n_flange if i == 0 else 0
+            take_joints = joints if i == 0 else 0
             take_sup: list[dict[str, Any]] = []
             pts = list(sp.get("points") or [])
             if pts:
@@ -208,7 +208,8 @@ def build_mto(graph: TopologyGraph) -> dict[str, Any]:
                 schedule=schedule,
                 insulation_mm=ins,
                 supports=take_sup,
-                n_flange=take_fl,
+                joints=take_joints,
+                bolts_per_joint=0 if bolting is None else bolting[0],
             )
             row = {
                 "level": "spool",
@@ -228,6 +229,7 @@ def build_mto(graph: TopologyGraph) -> dict[str, Any]:
             "iwp_id": iwp_id,
             "wp_id": cwp_id,
             **_close(line_q),
+            **basis,
         }
         if iwp_id is None:
             iwp_id = "IWP-UNASSIGNED"
@@ -288,6 +290,11 @@ def build_mto(graph: TopologyGraph) -> dict[str, Any]:
         "per_line": list(per_line.values()),
         "per_iwp": [_close(v) for v in per_iwp.values()],
         "per_wp": [_close(v) for v in per_wp.values()],
+        "bolts_not_listed": [
+            {"line_id": row["id"], "joints": row["gaskets"], "flange_class": row["flange_class"]}
+            for row in per_line.values()
+            if row["gaskets"] and row["bolts"] == 0
+        ],
         "reconcile": recon,
         "ok": ok,
         "tol": RECONCILE_TOL,

@@ -6,14 +6,10 @@ Schema is applied only through Alembic revisions. Both backends must land on
 """
 from __future__ import annotations
 
-import atexit
 import hashlib
 import hmac
 import json
 import os
-import shutil
-import subprocess
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -44,8 +40,6 @@ REQUIRED_TABLES = (
 )
 ROLES = ("admin", "engineer", "reviewer")
 KEY_HASH_PREFIX = "tfk1"
-_EPHEMERAL_LOCK = threading.Lock()
-_EPHEMERAL: dict[str, Any] = {}
 
 
 def alembic_ini() -> Path:
@@ -162,109 +156,6 @@ def inspect_schema(url: str) -> dict[str, Any]:
     }
 
 
-def find_pg_bin() -> Path | None:
-    for cand in (
-        Path("/usr/lib/postgresql/16/bin"),
-        Path("/usr/lib/postgresql/15/bin"),
-        Path("/usr/pgsql-16/bin"),
-        Path("/usr/bin"),
-    ):
-        if (cand / "initdb").is_file() and (cand / "pg_ctl").is_file():
-            return cand
-    initdb = shutil.which("initdb")
-    pg_ctl = shutil.which("pg_ctl")
-    if initdb and pg_ctl:
-        return Path(initdb).parent
-    return None
-
-
-def start_ephemeral_postgres() -> str:
-    """initdb + pg_ctl on a private data dir. Measured live server, not a mock."""
-    with _EPHEMERAL_LOCK:
-        existing = _EPHEMERAL.get("url")
-        if existing:
-            return str(existing)
-        bindir = find_pg_bin()
-        if bindir is None:
-            raise RuntimeError("postgres binaries missing (initdb/pg_ctl)")
-        root = Path(os.environ.get("TF_PGDATA", str(Path.home() / "tf-pg-ephemeral-m5")))
-        data = root / "data"
-        sock = root / "sock"
-        if root.exists():
-            subprocess.run(
-                [str(bindir / "pg_ctl"), "-D", str(data), "-m", "fast", "stop"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            shutil.rmtree(root, ignore_errors=True)
-        root.mkdir(parents=True, exist_ok=True)
-        sock.mkdir(exist_ok=True)
-        log = root / "pg.log"
-        port = int(os.environ.get("TF_PGPORT", "55433"))
-        subprocess.run(
-            [str(bindir / "initdb"), "-D", str(data), "--auth=trust", "--no-sync", "-U", "tf"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            [
-                str(bindir / "pg_ctl"),
-                "-D",
-                str(data),
-                "-o",
-                f"-p {port} -k {sock}",
-                "-l",
-                str(log),
-                "start",
-            ],
-            check=True,
-        )
-        time.sleep(0.3)
-        subprocess.run(
-            [str(bindir / "createdb"), "-h", str(sock), "-p", str(port), "-U", "tf", "threadforge"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        url = f"postgresql+psycopg://tf@/threadforge?host={sock}&port={port}"
-        _EPHEMERAL["url"] = url
-        _EPHEMERAL["data"] = data
-        _EPHEMERAL["bindir"] = bindir
-        atexit.register(stop_ephemeral_postgres)
-        return url
-
-
-def stop_ephemeral_postgres() -> None:
-    with _EPHEMERAL_LOCK:
-        data = _EPHEMERAL.get("data")
-        bindir = _EPHEMERAL.get("bindir")
-        if not data or not bindir:
-            return
-        subprocess.run(
-            [str(bindir / "pg_ctl"), "-D", str(data), "-m", "fast", "stop"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        _EPHEMERAL.clear()
-
-
-def migrate_both(sqlite_path: Path) -> dict[str, Any]:
-    """Apply the same Alembic head to SQLite and Postgres. Measured."""
-    sqlite = apply_migrations(sqlite_url(sqlite_path))
-    pg_url = (
-        os.environ.get("TF_POSTGRES_URL")
-        or os.environ.get("TF_DATABASE_URL")
-        or os.environ.get("DATABASE_URL")
-    )
-    if not pg_url or not str(pg_url).startswith("postgres"):
-        pg_url = start_ephemeral_postgres()
-    postgres = apply_migrations(pg_url)
-    return {"sqlite": sqlite, "postgres": postgres}
-
-
 def connect(url: str) -> Engine:
     return create_engine(url, future=True)
 
@@ -329,32 +220,6 @@ def append_audit(
     finally:
         engine.dispose()
     return int(n or 0)
-
-
-def audit_mutation_blocked(url: str) -> dict[str, bool]:
-    """UPDATE and DELETE on audit_events must raise (append-only)."""
-    engine = connect(url)
-    blocked = {"update": False, "delete": False}
-    try:
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "INSERT INTO audit_events(ts, role, action, resource, payload) "
-                    "VALUES ('t', 'admin', 'probe', 'audit', '{}')"
-                )
-            )
-        for kind, sql in (
-            ("update", "UPDATE audit_events SET action='mutated' WHERE action='probe'"),
-            ("delete", "DELETE FROM audit_events WHERE action='probe'"),
-        ):
-            try:
-                with engine.begin() as conn:
-                    conn.execute(text(sql))
-            except Exception:  # noqa: BLE001
-                blocked[kind] = True
-    finally:
-        engine.dispose()
-    return blocked
 
 
 def put_job(url: str, job_id: str, state: str, job_key: str | None = None, extra: dict[str, Any] | None = None) -> None:
@@ -516,6 +381,9 @@ def infer_kind(path: Path) -> str:
         "dxf": "dxf",
         "xlsx": "xlsx",
         "pdf": "pdf",
+        "mto": "mto",
+        "weld": "weld",
+        "schedule": "schedule",
         "system": "system",
         "test_pack": "test_pack",
         "test_packs": "test_pack",

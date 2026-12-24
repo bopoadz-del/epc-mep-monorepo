@@ -272,3 +272,14 @@ def test_vendor_lock_matches_the_vendored_tree():
     assert len(lock["sha"]) == 40
     assert lock["ref"] == "main", "the hat must be pinned to main, not a branch"
     assert lock["files"], "the lock records no files"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status", "code"),
+    [("GET", "/nowhere", 404, "not_found"), ("DELETE", "/health", 405, "method_not_allowed")],
+)
+def test_an_address_nobody_serves_is_answered_like_any_other_failure(client, method, path, status, code):
+    response = client.request(method, path)
+    assert response.status_code == status
+    body = response.json()
+    assert (body["code"], body["detail"]) == (code, None) and body["message"]

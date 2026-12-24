@@ -820,6 +820,17 @@
       "RuleCandidateOut": {
         "description": "A clearance rule read from a specification, and what was decided about it.\n\n``quote`` is the sentence ``min_gap_mm`` was read from. Compare the two\nbefore approving: the figure is the model's reading of that sentence.",
         "properties": {
+          "applies_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applies To"
+          },
           "axis": {
             "title": "Axis",
             "type": "string"
@@ -914,6 +925,7 @@
           "axis",
           "clause",
           "quote",
+          "applies_to",
           "source_doc",
           "source_sha256",
           "decided_by",
@@ -926,6 +938,15 @@
       },
       "RuleDecisionIn": {
         "properties": {
+          "applies_to": {
+            "default": "clearance",
+            "enum": [
+              "clearance",
+              "access"
+            ],
+            "title": "Applies To",
+            "type": "string"
+          },
           "decision": {
             "enum": [
               "approve",
@@ -1793,7 +1814,7 @@
     },
     "/projects/{project_id}/rules/{candidate_id}/decision": {
       "post": {
-        "description": "Approve or reject one rule. A decision already made answers 409, unless\n``overturns`` names it and ``note`` says why; both stay in the ledger.",
+        "description": "Approve or reject one rule. A decision already made answers 409, unless\n``overturns`` names it and ``note`` says why; both stay in the ledger.\n\n``applies_to`` says what an approved rule governs: ``clearance``, the distance\ntwo systems keep, or ``access``, the room a person needs to reach one of them.\nA clearance rule finds clashes; an access rule is checked on every proposed move.",
         "operationId": "decide_rule_projects__project_id__rules__candidate_id__decision_post",
         "parameters": [
           {

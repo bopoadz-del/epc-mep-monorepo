@@ -12,7 +12,7 @@ the same loader production uses.
 | | |
 |---|---|
 | tests | `uv run pytest tests -q`, all pass; CI fails on a skipped one |
-| mutation probes | `scripts/mutation_probes.py`: **22 killed / 22**, 0 survivors (+1 control) |
+| mutation probes | `scripts/mutation_probes.py`: **25 killed / 25**, 0 survivors (+1 control) |
 | coverage, `app/agents` + `app/monitors` | **94.8%** statement (floor: 85%) |
 | ruff, mypy | clean |
 | placeholders | **0** |
@@ -168,7 +168,7 @@ every push. Everything except the Render deploy is proven.
 | | |
 |---|---|
 | coverage, agents + monitors | **94.8%** statement (floor: 85%) |
-| mutation probes | **22 / 22 killed**, 0 survivors |
+| mutation probes | **25 / 25 killed**, 0 survivors |
 | control probe | behaved (suite stayed green on an inert edit) |
 
 The probes are not decoration. The first run had **three survivors** — the retry
@@ -186,9 +186,10 @@ each test there says which probe it answers.
 - **Connectivity is unprovable on every real model tested.** Neither public model
   carries `IfcDistributionPort`. `connected_trap.ifc` exists to exercise the code
   that runs when ports are present; no real export has yet exercised it.
-- **No access-zone table has been supplied by a real project**, so that check
-  reports `unprovable` outside its own fixture. The fixture table is labelled as
-  having no authority, in the file itself.
+- **No real project has approved an access rule yet**, so that check reports
+  `unprovable` on every real model here. A rule approved with
+  `applies_to: access` turns it on (`tests/acceptance/test_project_rules.py`);
+  the table in `tests/fixtures/` is labelled as having no authority.
 - **The Speckle store has run against a self-hosted server only** (2.25.4, in
   `docker-compose.speckle.yml`), where it gives the same outcome as the local
   store on the constructed fixtures. No hosted Speckle workspace has been tried,

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from tests.kind_files import write_kind_file
 from threadforge.cascade import CASCADE_KINDS_12, CascadeEngine
 from threadforge.ingest_dexpi import load_fixture
 from threadforge.routing import generate_routes_astar
@@ -15,7 +16,7 @@ def test_revise_one_line_dirty_exact_and_untouched_hashes(tmp_path: Path):
     hashes = {}
     for lid in (a, b):
         for kind in CASCADE_KINDS_12:
-            art = eng.write_kind_file(kind, lid, tmp_path)
+            art = write_kind_file(eng, kind, lid, tmp_path)
             hashes[art.id] = Path(art.path).read_bytes()
     g.revise_pipeline(a, {"service": "PROCESS-REV"})
     eng.record_change("pipeline", a, "revise", {"service": "PROCESS-REV"})

@@ -9,6 +9,8 @@ disagrees.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.agents.coordinator import Coordinator, load_project_rules
@@ -17,6 +19,7 @@ from app.ledger import history
 from app.models import Clash, Proposal
 from app.monitors import Monitor, MonitorResult
 from app.monitors.base import FAIL, PASS, Check
+from app.monitors.integrity import IntegrityMonitor
 from app.pipeline import run_pipeline
 from tests.conftest import ALIASES, GENERATED, make_model_version
 
@@ -131,6 +134,28 @@ def test_a_single_zone_objection_blocks_the_commit(db, settings, store, boundary
     assert events[-1].payload["objections"]
 
 
+@pytest.mark.parametrize(("room_mm", "committed"), [(1.0, True), (60_000.0, False)])
+def test_both_zones_hold_a_move_to_the_projects_access_rules(
+    db, settings, store, boundary_clash, tmp_path, room_mm, committed
+):
+    mv, clash = boundary_clash
+    coordinator, model = _model(db, settings, store, mv)
+    coordinator.monitors = [AlwaysPasses(), PassesExceptInOneZone("nowhere"), IntegrityMonitor()]
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps([{
+        "rule_id": "ROOM", "system_a": "*", "system_b": "*", "min_gap_mm": room_mm, "axis": "any",
+        "precedence": "project_spec", "applies_to": "access",
+        "source": {"doc": "spec", "clause": "8.1", "text_hash": "h"},
+    }]))
+    mv.rules_path = str(path)
+    db.add(Proposal(clash_id=clash.id, element_gid=clash.a_gid, move_vector=[0.0, 0.0, 9000.0], verdict="pending"))
+    db.flush()
+
+    result = coordinator.arbitrate(clash, model, [])
+    assert result.committed is committed
+    assert ("access_preserved" in result.reason) is not committed
+
+
 def test_a_clash_that_is_not_actually_shared_is_not_arbitrated(
     db, project, settings, store
 ):
@@ -159,3 +184,50 @@ def test_arbitration_with_no_proposal_does_not_commit(db, settings, store, bound
     result = coordinator.arbitrate(clash, model, load_project_rules())
     assert result.committed is False
     assert "no proposal" in result.reason
+
+
+def test_the_pipeline_arbitrates_this_versions_shared_clashes_and_no_others(
+    db, project, settings, store, monkeypatch
+):
+    settings.max_elements_per_zone = 1
+    earlier = make_model_version(db, project, GENERATED / "arbitration_trap.ifc")
+    run_pipeline(db, earlier, store=store, top_n=10, settings=settings)
+    left_over = db.query(Clash).filter_by(model_version_id=earlier.id, owner="coordinator").first()
+    left_over.state = "proposed"
+    db.commit()
+
+    arbitrated = []
+    arbitrate = Coordinator.arbitrate
+
+    def capture(self, clash, *args):
+        arbitrated.append((clash.model_version_id, clash.owner, clash.state))
+        return arbitrate(self, clash, *args)
+
+    monkeypatch.setattr(Coordinator, "arbitrate", capture)
+    mv = make_model_version(db, project, GENERATED / "arbitration_trap.ifc")
+    run_pipeline(db, mv, store=store, top_n=10, settings=settings)
+
+    shared = db.query(Clash).filter_by(model_version_id=mv.id, owner="coordinator").count()
+    assert arbitrated and len(arbitrated) <= shared
+    assert set(arbitrated) == {(mv.id, "coordinator", "proposed")}
+    assert left_over.state == "proposed"
+
+
+def test_a_commit_reopens_every_zone_that_can_see_the_element_except_the_ones_that_agreed(
+    db, settings, store, boundary_clash
+):
+    mv, clash = boundary_clash
+    coordinator, model = _model(db, settings, store, mv)
+    plans = {p.zone_key: p for p in coordinator._plans_for(mv.id)}
+    (home,) = [key for key, p in plans.items() if clash.a_gid in p.element_gids]
+    settings.zone_buffer_m = 1000.0  # every zone can see every element
+
+    def affected(changed):
+        return [p.zone_key for p in coordinator.affected_zones(mv.id, changed, clash.a_gid, model)]
+
+    assert affected([]) == list(plans)
+    assert affected([home]) == [key for key in plans if key != home]
+    assert affected(list(plans)) == []
+    settings.zone_buffer_m = 0.0
+    assert home in affected([])
+    assert home not in affected([home])

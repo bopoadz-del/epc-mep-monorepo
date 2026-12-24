@@ -1,12 +1,16 @@
 # ThreadForge exports
 
+`threadforge export`, the `export_documents` tool and the `documents` field of a job write everything below.
+Each format has a folder of its own under the output directory: `ifc/`, `dxf/`, `pdf/`, `xlsx/`, `mto/`, `weld/`,
+`schedule/`.
+
 ## Line / valve / instrument / tie-in lists (`.xlsx`)
 
 Produced by `threadforge.exporters.xlsx.export_lists_xlsx` from the topology graph
 (openpyxl). Default artefact path: `output/xlsx/lists.xlsx`.
 
 Four sheets. Header row is the column contract below. Row counts for TrainingTestCases
-**C01** are pinned in `fixtures/public/dexpi13/pins.json` under `counts.C01V04-VER.EX01.xml.xlsx`.
+**C01** are pinned in `tests/dexpi13_counts.json` under `counts.C01V04-VER.EX01.xml.xlsx`.
 
 ### `lines`
 
@@ -111,7 +115,8 @@ water. High/low Z on the routes of the pack's lines → vents/drains. See
 
 ### Look-ahead XER / MSPDI
 
-Primavera XER `%T TASK` / `%T TASKPRED`. MS Project XML namespace
+Primavera XER `%T TASK` / `%T TASKPRED`. Links are the `predecessors` the schedule gives (a list in JSON, separated by
+`;` or spaces in CSV); a schedule without any gives an empty `TASKPRED`. MS Project XML namespace
 `http://schemas.microsoft.com/project`, validated against
 `fixtures/public/mspdi/mspdi.xsd`. Reparsed task count equals exported IWP count.
 

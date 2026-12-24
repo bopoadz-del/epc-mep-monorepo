@@ -6,7 +6,7 @@ Sources (public / standards summaries commonly republished):
 - Steel density 7850 kg/m³ — common engineering value for carbon steel.
 - MSS SP-58 — pipe support spacing (water-filled steel pipe) guidance.
 - ASME B16.9 — long-radius elbow centreline radius = 1.5 × NPS.
-- ASME B16.5 — flange bolt count/size and minimum flange thickness for Class 150 / 300.
+- ASME B16.5 — flange bolt count/size (Class 150 to 600), Class 150 flange thickness.
 - ASME B16.9 — butt-welding fittings: long-radius elbows; concentric reducer end-to-end.
 - ASME B16.10 — valve face-to-face / end-to-end dimensions (Class 150 gate / globe).
 - Gasket thickness 3 mm — common compressed non-asbestos sheet practice (not a code table).
@@ -14,72 +14,305 @@ Sources (public / standards summaries commonly republished):
 - ASME B16.5 Table 2-1.1 (Group 1.1) — flange pressure-temperature ratings (bar).
 - ASME B31.3 Appendix A Table A-1 — A106 Gr.B basic allowable stress (MPa).
 - ASME B31.3 Appendix C Table C-1 — carbon-steel thermal expansion (mm/m from 21 °C).
-- ASME B31.3 paragraph 319.4.1 — empirical flexibility criterion (SI K = 208000).
+- ASME B31.3 paragraph 319.4.1 — empirical flexibility criterion (SI K1 = 208 000 S_A/E_a).
 """
 
 from __future__ import annotations
 
 import math
+from typing import Literal
 
-from eng_common.pipe_sizes import NPS_OD_MM, outside_diameter_mm, parse_nps_inch
+from eng_common.pipe_sizes import nominal_diameter_mm, outside_diameter_mm, parse_nps_inch
 
-# Schedule → wall thickness mm by NPS. ASME B36.10M (selected).
-# Keys: (nps_inch, schedule_name)
-WALL_THICKNESS_MM: dict[tuple[float, str], float] = {
-    (2.0, "40"): 3.91,
-    (3.0, "40"): 5.49,
-    (4.0, "40"): 6.02,
-    (6.0, "40"): 7.11,
-    (8.0, "40"): 8.18,
-    (6.0, "80"): 10.97,
-    (4.0, "80"): 8.56,
-    (2.0, "80"): 5.54,
-    (3.0, "80"): 7.62,
-    (24.0, "40"): 17.48,  # ASME B36.10M NPS 24 Sch 40 / STD
+# Wall thickness (mm) by schedule and NPS. ASME B36.10M (40, 80, 160, STD, XS)
+# and ASME B36.19M (10S). 40S and 80S are STD and XS in the sizes B36.19M gives.
+WALL_THICKNESS_MM: dict[str, dict[float, float]] = {
+    "40": {
+        0.125: 1.73,
+        0.25: 2.24,
+        0.375: 2.31,
+        0.5: 2.77,
+        0.75: 2.87,
+        1.0: 3.38,
+        1.25: 3.56,
+        1.5: 3.68,
+        2.0: 3.91,
+        2.5: 5.16,
+        3.0: 5.49,
+        3.5: 5.74,
+        4.0: 6.02,
+        5.0: 6.55,
+        6.0: 7.11,
+        8.0: 8.18,
+        10.0: 9.27,
+        12.0: 10.31,
+        14.0: 11.13,
+        16.0: 12.7,
+        18.0: 14.27,
+        20.0: 15.09,
+        24.0: 17.48,
+    },
+    "80": {
+        0.125: 2.41,
+        0.25: 3.02,
+        0.375: 3.2,
+        0.5: 3.73,
+        0.75: 3.91,
+        1.0: 4.55,
+        1.25: 4.85,
+        1.5: 5.08,
+        2.0: 5.54,
+        2.5: 7.01,
+        3.0: 7.62,
+        3.5: 8.08,
+        4.0: 8.56,
+        5.0: 9.53,
+        6.0: 10.97,
+        8.0: 12.7,
+        10.0: 15.09,
+        12.0: 17.48,
+        14.0: 19.05,
+        16.0: 21.44,
+        18.0: 23.83,
+        20.0: 26.19,
+        24.0: 30.96,
+    },
+    "160": {
+        0.5: 4.78,
+        0.75: 5.56,
+        1.0: 6.35,
+        1.25: 6.35,
+        1.5: 7.14,
+        2.0: 8.74,
+        2.5: 9.53,
+        3.0: 11.13,
+        4.0: 13.49,
+        5.0: 15.88,
+        6.0: 18.26,
+        8.0: 23.01,
+        10.0: 28.58,
+        12.0: 33.32,
+        14.0: 35.71,
+        16.0: 40.49,
+        18.0: 45.24,
+        20.0: 50.01,
+        24.0: 59.54,
+    },
+    "STD": {
+        0.125: 1.73,
+        0.25: 2.24,
+        0.375: 2.31,
+        0.5: 2.77,
+        0.75: 2.87,
+        1.0: 3.38,
+        1.25: 3.56,
+        1.5: 3.68,
+        2.0: 3.91,
+        2.5: 5.16,
+        3.0: 5.49,
+        3.5: 5.74,
+        4.0: 6.02,
+        5.0: 6.55,
+        6.0: 7.11,
+        8.0: 8.18,
+        10.0: 9.27,
+        12.0: 9.53,
+        14.0: 9.53,
+        16.0: 9.53,
+        18.0: 9.53,
+        20.0: 9.53,
+        24.0: 9.53,
+    },
+    "XS": {
+        0.125: 2.41,
+        0.25: 3.02,
+        0.375: 3.2,
+        0.5: 3.73,
+        0.75: 3.91,
+        1.0: 4.55,
+        1.25: 4.85,
+        1.5: 5.08,
+        2.0: 5.54,
+        2.5: 7.01,
+        3.0: 7.62,
+        3.5: 8.08,
+        4.0: 8.56,
+        5.0: 9.53,
+        6.0: 10.97,
+        8.0: 12.7,
+        10.0: 12.7,
+        12.0: 12.7,
+        14.0: 12.7,
+        16.0: 12.7,
+        18.0: 12.7,
+        20.0: 12.7,
+        24.0: 12.7,
+    },
+    "10S": {
+        0.5: 2.11,
+        0.75: 2.11,
+        1.0: 2.77,
+        1.25: 2.77,
+        1.5: 2.77,
+        2.0: 2.77,
+        2.5: 3.05,
+        3.0: 3.05,
+        3.5: 3.05,
+        4.0: 3.05,
+        5.0: 3.4,
+        6.0: 3.4,
+        8.0: 3.76,
+        10.0: 4.19,
+        12.0: 4.57,
+        14.0: 4.78,
+        16.0: 4.78,
+        18.0: 4.78,
+        20.0: 5.54,
+        24.0: 6.35,
+    },
 }
+_SCHEDULE_ALIASES = {"40S": "STD", "80S": "XS", "S": "STD", "STANDARD": "STD", "XH": "XS"}
 
 STEEL_DENSITY_KG_M3 = 7850.0  # carbon steel
 
-# MSS SP-58 suggested support spacing (m) for water-filled CS pipe (approx table).
-# Values are commonly republished spans for Sch40 water service.
+# MSS SP-58 maximum support spacing (m), standard-weight steel pipe, water service.
 SUPPORT_SPAN_M: dict[float, float] = {
     0.5: 2.1,
-    0.75: 2.4,
-    1.0: 2.7,
-    1.5: 3.0,
-    2.0: 3.4,
-    3.0: 4.0,
+    0.75: 2.1,
+    1.0: 2.1,
+    1.25: 2.1,
+    1.5: 2.7,
+    2.0: 3.0,
+    2.5: 3.4,
+    3.0: 3.7,
+    3.5: 4.0,
     4.0: 4.3,
+    5.0: 4.9,
     6.0: 5.2,
     8.0: 5.8,
-    10.0: 6.4,
+    10.0: 6.7,
     12.0: 7.0,
+    14.0: 7.6,
+    16.0: 8.2,
+    18.0: 8.5,
+    20.0: 9.1,
+    24.0: 9.8,
 }
 
-# ASME B16.5 Class 150 / 300 bolt counts and sizes (UNC).
-# (nps, class) → (bolt_count, bolt_dia_inch)
-FLANGE_BOLTS: dict[tuple[float, int], tuple[int, float]] = {
-    (2.0, 150): (4, 0.625),
-    (3.0, 150): (4, 0.625),
-    (4.0, 150): (8, 0.625),
-    (6.0, 150): (8, 0.75),
-    (8.0, 150): (8, 0.75),
-    (2.0, 300): (8, 0.625),
-    (3.0, 300): (8, 0.75),
-    (4.0, 300): (8, 0.75),
-    (6.0, 300): (12, 0.75),
-    (8.0, 300): (12, 0.875),
+# ASME B16.5 flange bolting: class -> NPS -> (number of bolts, bolt diameter in inches).
+FLANGE_BOLTS: dict[int, dict[float, tuple[int, float]]] = {
+    150: {
+        0.5: (4, 0.5),
+        0.75: (4, 0.5),
+        1.0: (4, 0.5),
+        1.25: (4, 0.5),
+        1.5: (4, 0.5),
+        2.0: (4, 0.625),
+        2.5: (4, 0.625),
+        3.0: (4, 0.625),
+        3.5: (8, 0.625),
+        4.0: (8, 0.625),
+        5.0: (8, 0.75),
+        6.0: (8, 0.75),
+        8.0: (8, 0.75),
+        10.0: (12, 0.875),
+        12.0: (12, 0.875),
+        14.0: (12, 1.0),
+        16.0: (16, 1.0),
+        18.0: (16, 1.125),
+        20.0: (20, 1.125),
+        24.0: (20, 1.25),
+    },
+    300: {
+        0.5: (4, 0.5),
+        0.75: (4, 0.625),
+        1.0: (4, 0.625),
+        1.25: (4, 0.625),
+        1.5: (4, 0.75),
+        2.0: (8, 0.625),
+        2.5: (8, 0.75),
+        3.0: (8, 0.75),
+        3.5: (8, 0.75),
+        4.0: (8, 0.75),
+        5.0: (8, 0.75),
+        6.0: (12, 0.75),
+        8.0: (12, 0.875),
+        10.0: (16, 1.0),
+        12.0: (16, 1.125),
+        14.0: (20, 1.125),
+        16.0: (20, 1.25),
+        18.0: (24, 1.25),
+        20.0: (24, 1.25),
+        24.0: (24, 1.5),
+    },
+    400: {
+        0.5: (4, 0.5),
+        0.75: (4, 0.625),
+        1.0: (4, 0.625),
+        1.25: (4, 0.625),
+        1.5: (4, 0.75),
+        2.0: (8, 0.625),
+        2.5: (8, 0.75),
+        3.0: (8, 0.75),
+        3.5: (8, 0.875),
+        4.0: (8, 0.875),
+        5.0: (8, 0.875),
+        6.0: (12, 0.875),
+        8.0: (12, 1.0),
+        10.0: (16, 1.125),
+        12.0: (16, 1.25),
+        14.0: (20, 1.25),
+        16.0: (20, 1.375),
+        18.0: (24, 1.375),
+        20.0: (24, 1.5),
+        24.0: (24, 1.75),
+    },
+    600: {
+        0.5: (4, 0.5),
+        0.75: (4, 0.625),
+        1.0: (4, 0.625),
+        1.25: (4, 0.625),
+        1.5: (4, 0.75),
+        2.0: (8, 0.625),
+        2.5: (8, 0.75),
+        3.0: (8, 0.75),
+        3.5: (8, 0.875),
+        4.0: (8, 0.875),
+        5.0: (8, 1.0),
+        6.0: (12, 1.0),
+        8.0: (12, 1.125),
+        10.0: (16, 1.25),
+        12.0: (20, 1.25),
+        14.0: (20, 1.375),
+        16.0: (20, 1.5),
+        18.0: (20, 1.625),
+        20.0: (24, 1.625),
+        24.0: (24, 1.875),
+    },
 }
+
+
+def _wall(nominal_bore: str | None, schedule: str) -> float | None:
+    name = str(schedule).strip().upper()
+    for prefix in ("SCHEDULE", "SCH"):
+        name = name.removeprefix(prefix).strip(" .")
+    name = _SCHEDULE_ALIASES.get(name, name or "40")
+    return WALL_THICKNESS_MM.get(name, {}).get(parse_nps_inch(nominal_bore))
+
+
+def wall_basis(nominal_bore: str | None, schedule: str = "40") -> Literal["table", "estimated"]:
+    """Whether ``wall_thickness_mm`` is a tabulated wall or the 4 % estimate."""
+    return "estimated" if _wall(nominal_bore, schedule) is None else "table"
 
 
 def wall_thickness_mm(nominal_bore: str | None, schedule: str = "40") -> float:
-    """Wall thickness mm — ASME B36.10M schedule table (selected)."""
-    nps = parse_nps_inch(nominal_bore)
-    sch = str(schedule).replace("Sch", "").replace("SCH", "").replace("S", "").strip() or "40"
-    if (nps, sch) in WALL_THICKNESS_MM:
-        return WALL_THICKNESS_MM[(nps, sch)]
-    # fallback interpolate by OD*0.04
-    return outside_diameter_mm(nominal_bore) * 0.04
+    """Wall thickness mm — ASME B36.10M / B36.19M.
+
+    A size and schedule that are not tabulated give 4 % of the outside diameter;
+    ``wall_basis`` says so, and the take-offs carry it.
+    """
+    tabulated = _wall(nominal_bore, schedule)
+    return outside_diameter_mm(nominal_bore) * 0.04 if tabulated is None else tabulated
 
 
 def mass_per_m(nominal_bore: str | None, schedule: str = "40") -> float:
@@ -110,28 +343,13 @@ def long_radius_elbow_m(nominal_bore: str | None) -> float:
     return 1.5 * nps * 0.0254
 
 
-def flange_bolts(nominal_bore: str | None, flange_class: int = 150) -> tuple[int, float]:
-    """(count, bolt_dia_inch) — ASME B16.5 Class 150/300."""
-    nps = parse_nps_inch(nominal_bore)
-    key = (nps, int(flange_class))
-    if key in FLANGE_BOLTS:
-        return FLANGE_BOLTS[key]
-    # nearest nps
-    candidates = [k for k in FLANGE_BOLTS if k[1] == int(flange_class)]
-    if not candidates:
-        return (8, 0.75)
-    nearest = min(candidates, key=lambda k: abs(k[0] - nps))
-    return FLANGE_BOLTS[nearest]
+def flange_bolts(nominal_bore: str | None, flange_class: int = 150) -> tuple[int, float] | None:
+    """(count, bolt_dia_inch) — ASME B16.5 Class 150 / 300 / 400 / 600.
 
-
-def hydrotest_pressure_barg(design_pressure_barg: float | None) -> float | None:
-    """Hydrotest = 1.5 × design — ASME B31.3 345.4.2 with S_T/S = 1 (same T).
-
-    Full 345.4.2 (S_T/S and B16.5 P-T cap) is ``b31_3_345_4_2_test_pressure``.
+    ``None`` for a class or size that is not tabulated here: a guessed bolt count
+    in a purchase list is worse than an open one.
     """
-    if design_pressure_barg is None:
-        return None
-    return 1.5 * float(design_pressure_barg)
+    return FLANGE_BOLTS.get(int(flange_class), {}).get(parse_nps_inch(nominal_bore))
 
 
 # ASME B31.3 paragraph 345.4.2 — Hydrostatic Test Pressure (metallic piping):
@@ -269,53 +487,90 @@ def b31_3_345_4_2_test_pressure(
     }
 
 
-# ASME B16.5 Class 150 minimum flange thickness tf (mm) — raised-face welding-neck.
-# Citation: ASME B16.5 Pipe Flanges and Flanged Fittings, Table 8 (Class 150), selected NPS.
+# ASME B16.5 Class 150 minimum flange thickness tf (mm), 1.6 mm raised face included.
+# Citation: ASME B16.5 Pipe Flanges and Flanged Fittings, Table 8 (Class 150).
 FLANGE_THICKNESS_MM_CL150: dict[float, float] = {
     0.5: 11.2,
     0.75: 12.7,
     1.0: 14.3,
+    1.25: 15.9,
     1.5: 17.5,
     2.0: 19.1,
-    3.0: 22.3,
-    4.0: 23.9,   # Table 8 NPS 4
-    5.0: 23.9,   # Table 8 NPS 5
-    6.0: 25.4,   # Table 8 NPS 6
-    8.0: 28.4,   # Table 8 NPS 8
-    10.0: 28.6,
-    12.0: 30.2,
+    2.5: 22.3,
+    3.0: 23.9,
+    3.5: 23.9,
+    4.0: 23.9,
+    5.0: 23.9,
+    6.0: 25.4,
+    8.0: 28.4,
+    10.0: 30.2,
+    12.0: 31.8,
+    14.0: 35.1,
+    16.0: 36.6,
+    18.0: 39.6,
+    20.0: 42.9,
+    24.0: 47.8,
 }
 
-# ASME B16.9 concentric reducer overall length (mm) keyed by (NPS_large, NPS_small).
-# Selected rows from ASME B16.9 Table I-1 / I-2 (butt-welding fittings).
-REDUCER_LENGTH_MM: dict[tuple[float, float], float] = {
-    (3.0, 2.0): 89.0,
-    (4.0, 3.0): 102.0,
-    (4.0, 2.0): 102.0,
-    (6.0, 4.0): 140.0,
-    (6.0, 3.0): 140.0,
-    (8.0, 6.0): 152.0,
-    (8.0, 4.0): 152.0,
-    (10.0, 8.0): 178.0,
-    (12.0, 10.0): 203.0,
-    (12.0, 8.0): 203.0,
+# ASME B16.9 concentric / eccentric reducer end-to-end length H (mm). The standard
+# gives H by the large end alone.
+REDUCER_LENGTH_MM: dict[float, float] = {
+    0.75: 38.0,
+    1.0: 51.0,
+    1.25: 51.0,
+    1.5: 64.0,
+    2.0: 76.0,
+    2.5: 89.0,
+    3.0: 89.0,
+    3.5: 102.0,
+    4.0: 102.0,
+    5.0: 127.0,
+    6.0: 140.0,
+    8.0: 152.0,
+    10.0: 178.0,
+    12.0: 203.0,
+    14.0: 330.0,
+    16.0: 356.0,
+    18.0: 381.0,
+    20.0: 508.0,
+    22.0: 508.0,
+    24.0: 508.0,
+    26.0: 610.0,
+    28.0: 610.0,
+    30.0: 610.0,
+    32.0: 610.0,
+    34.0: 610.0,
+    36.0: 610.0,
+    42.0: 610.0,
+    48.0: 711.0,
 }
 
 # ASME B16.10 Class 150 gate valve face-to-face (mm) — flanged ends.
-# Selected from ASME B16.10 Table 1 (Class 150).
+# Citation: ASME B16.10 Table 1 (Class 150).
 VALVE_F2F_MM_CL150_GATE: dict[float, float] = {
     0.5: 108.0,
     0.75: 117.0,
     1.0: 127.0,
+    1.25: 140.0,
     1.5: 165.0,
     2.0: 178.0,
+    2.5: 190.0,
     3.0: 203.0,
     4.0: 229.0,
+    5.0: 254.0,
     6.0: 267.0,
     8.0: 292.0,
     10.0: 330.0,
     12.0: 356.0,
+    14.0: 381.0,
+    16.0: 406.0,
+    18.0: 432.0,
+    20.0: 457.0,
+    24.0: 508.0,
 }
+
+# Sizes a line is usually reduced to; 1-1/4, 2-1/2, 3-1/2, 5 and 22 inch are rarely stocked.
+_REDUCED_NPS = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 30.0, 36.0, 42.0)
 
 GASKET_THICKNESS_MM = 3.0  # common compressed sheet practice
 
@@ -333,8 +588,24 @@ B31_3_C1_CS_MM_PER_M: dict[float, float] = {
     371.0: 4.41,
 }
 
-# ASME B31.3 §319.4.1 SI constant (D, Y in mm; L, U in m) for ferrous materials.
-B31_3_319_4_1_K_SI = 208000.0
+# ASME B31.3 paragraph 319.4.1: K1 = 208 000 × S_A / E_a, in (mm/m)², with D and Y in
+# mm and L and U in m. S_A = f (1.25 S_c + 0.25 S_h) is the allowable displacement stress
+# range of paragraph 302.3.5(d), equation (1a), at f = 1 (up to 7000 cycles).
+B31_3_319_4_1_FACTOR_SI = 208_000.0
+# Modulus of elasticity of carbon steel (C ≤ 0.3 %) at 21 °C, MPa: Appendix C, Table C-6.
+B31_3_C6_CS_EA_MPA = 203_400.0
+
+
+def flexibility_limit_k1(design_temp_c: float) -> float:
+    """K1 of ASME B31.3 319.4.1 (SI) for carbon steel at a design temperature.
+
+    About 212 up to 204 °C, and lower above it as the hot allowable stress falls.
+    """
+    cold = allowable_stress_mpa(21.0)
+    hot = allowable_stress_mpa(design_temp_c)
+    stress_range = 1.25 * cold + 0.25 * hot
+    return B31_3_319_4_1_FACTOR_SI * stress_range / B31_3_C6_CS_EA_MPA
+
 
 # ASME B31.3 paragraph 341.4.1 — Examination, Normal Fluid Service.
 # (a) visual examination of all fabrication.
@@ -404,28 +675,14 @@ def reducer_face_to_face_m(
 ) -> float:
     """Concentric reducer end-to-end length (m) — ASME B16.9.
 
-    Citation: ASME B16.9 Factory-Made Wrought Buttwelding Fittings, Table I-1/I-2
-    overall length for concentric reducers (selected size pairs).
+    Citation: ASME B16.9 Factory-Made Wrought Buttwelding Fittings, reducers:
+    the end-to-end length depends on the large end alone.
     """
     n_large = parse_nps_inch(bore_large)
-    if bore_small is None:
-        # one standard size step down
-        sizes = sorted(NPS_OD_MM)
-        smaller = [s for s in sizes if s < n_large - 1e-9]
-        n_small = smaller[-1] if smaller else max(0.5, n_large - 1.0)
-    else:
-        n_small = parse_nps_inch(bore_small)
-    if n_small > n_large:
-        n_large, n_small = n_small, n_large
-    key = (n_large, n_small)
-    if key in REDUCER_LENGTH_MM:
-        return REDUCER_LENGTH_MM[key] / 1000.0
-    # nearest large
-    candidates = [k for k in REDUCER_LENGTH_MM if abs(k[0] - n_large) < 0.6]
-    if candidates:
-        best = min(candidates, key=lambda k: abs(k[1] - n_small))
-        return REDUCER_LENGTH_MM[best] / 1000.0
-    return max(0.089, 0.025 * n_large)  # conservative fallback from B16.9 trend
+    if bore_small is not None:
+        n_large = max(n_large, parse_nps_inch(bore_small))
+    nearest = min(REDUCER_LENGTH_MM, key=lambda k: abs(k - n_large))
+    return REDUCER_LENGTH_MM[nearest] / 1000.0
 
 
 def valve_face_to_face_m(nominal_bore: str | None, flange_class: int = 150) -> float:
@@ -443,17 +700,9 @@ def valve_face_to_face_m(nominal_bore: str | None, flange_class: int = 150) -> f
 
 
 def next_smaller_bore(nominal_bore: str | None) -> str:
-    """Return a one-step-smaller DN/NPS string for reducer bore_out."""
+    """The next smaller stocked size, written the way the line's own bore is."""
     nps = parse_nps_inch(nominal_bore)
-    sizes = sorted(NPS_OD_MM)
-    smaller = [s for s in sizes if s < nps - 1e-9]
-    if not smaller:
-        return "DN40" if nps >= 2 else "DN15"
-    s = smaller[-1]
-    # Prefer DN labelling when input looked metric
+    smaller = max((s for s in _REDUCED_NPS if s < nps - 1e-9), default=_REDUCED_NPS[0])
     if nominal_bore and "DN" in nominal_bore.upper():
-        return f"DN{int(round(s * 25.4))}"
-    # inch string
-    if s == int(s):
-        return f'{int(s)}"'
-    return f'{s}"'
+        return f"DN{nominal_diameter_mm(smaller):.0f}"
+    return f'{smaller:g}"'

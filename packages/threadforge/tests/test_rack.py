@@ -5,14 +5,13 @@ from __future__ import annotations
 from itertools import pairwise
 from pathlib import Path
 
-from tests.crafted import three_service_rack_graph
+from tests.crafted import median_z_in_rack, three_service_rack_graph
 from tests.pins import RICH_TIER_PIN
 from threadforge.clash import clash_check, segment_distance
 from threadforge.ingest_dexpi import load_fixture
 from threadforge.rack import (
     DEFAULT_TIER_Z,
     assign_rack_tier,
-    median_z_in_rack,
     rack_xy_aabb,
 )
 from threadforge.routing import generate_routes_astar

@@ -124,7 +124,7 @@ Every variable the services read:
 | ThreadForge | `TF_DATA` | data directory for the SQLite registry and run data (image: `/data`). |
 | ThreadForge | `TF_DATABASE_URL` (or `DATABASE_URL`) | registry database URL; unset means SQLite under `TF_DATA`. |
 | ThreadForge | `TF_POSTGRES_URL` | tests only: PostgreSQL for the registry tests. |
-| ThreadForge | `TF_PGDATA`, `TF_PGPORT` | tests only: data directory and port of the throw-away PostgreSQL used when no URL is set. |
+| ThreadForge | `TF_PGPORT` | tests only: port of the throw-away PostgreSQL used when no URL is set. |
 | mep-judge | `MEPJ_DATABASE_URL` | SQLAlchemy URL (PostgreSQL, or SQLite for a quick start). |
 | mep-judge | `MEPJ_REDIS_URL` | Redis for background uploads: the arq job queue and the worker's progress events. The API starts and serves without it. |
 | mep-judge | `MEPJ_REDIS_PREFIX` | names the job queue and the event channel (default `mepj`); give each installation sharing one Redis its own. |
@@ -353,6 +353,7 @@ Every route except `GET /health` needs `X-API-Key: <key>`. The review UI is a st
 | `threadforge co-activity` | Co-activity check |
 | `threadforge maturity` | Maturity gate check |
 | `threadforge pipeline` | Run pipeline stage(s) |
+| `threadforge export` | Write IFC, DXF, PDF, XLSX, MTO, weld/NDT and schedule |
 | `threadforge demo` | Run full demo sequence |
 | `threadforge tools` | List agent tools |
 <!-- /generated:threadforge-cli -->
@@ -362,6 +363,7 @@ Every route except `GET /health` needs `X-API-Key: <key>`. The review UI is a st
 <!-- generated:threadforge-mcp-tools -->
 | Tool | Description |
 | --- | --- |
+| `attach_obstacles` | Load existing steel and equipment from an IFC file, and route every line again to clear them. |
 | `attach_schedule` | Import schedule JSON/CSV and attach dates to work packages. |
 | `build_test_packs` | Build test packs from system boundary tags. |
 | `build_work_packages` | Build CWP/IWP work packages from design volumes + tags. |
@@ -370,10 +372,12 @@ Every route except `GET /health` needs `X-API-Key: <key>`. The review UI is a st
 | `co_activity_check` | Flag work packages that overlap in time and share a design volume. |
 | `dexpi_coverage` | Report supported DEXPI-shaped elements vs known gaps (WALL). |
 | `export_artefacts` | Write PCF, ISO, GA, routes, quantities under output/. |
+| `export_documents` | Write IFC, DXF, PDF, XLSX, MTO, weld/NDT and schedule (XER + MS Project) files; all of them by default. |
 | `ingest_dexpi` | Parse Proteus/DEXPI-shaped XML (or default fixture) into the topology graph. |
-| `look_ahead` | List WPs/activities in the look-ahead window (optional discipline filter + CSV). |
+| `look_ahead` | List WPs/activities in the look-ahead window (by discipline, or only the released IWPs; optional CSV). |
 | `maturity_check` | Refuse IFC-grade export when current maturity is below the gate. |
 | `query_graph` | Query tags, lines, neighbors, volumes, or full summary. |
+| `release_iwps` | Record what is ready per IWP (materials_on_site, drawings_ifc, scaffold, permit) and list the released ones. |
 | `revise_pid` | Revise a tag or pipeline; records change and marks dirty artefacts. |
 | `run_pipeline_stage` | Run one (or all) Pid-to-3d pipeline stages. |
 <!-- /generated:threadforge-mcp-tools -->

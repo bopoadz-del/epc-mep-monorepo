@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from threadforge.ingest_dexpi import load_fixture
 from threadforge.routing import generate_routes_astar
 from threadforge.supports_mss import MSS_TYPE, SPRING_VERTICAL_M, support_types_kinematic, type_counts
+from threadforge.tables import support_span_m
 
 
 def test_mss_types_cited():
@@ -55,3 +58,21 @@ def test_rich_supports_mss_pinned():
         "LINE-200-D-1010": {"anchor": 2, "guide": 2, "shoe": 0, "spring_hanger": 0},
     }
     assert pinned == expected
+
+
+@pytest.mark.parametrize("insulated", [True, False])
+def test_supports_stand_one_span_apart_along_the_line(insulated):
+    """The line runs well above grade and turns, so height and corners both have to be followed."""
+    span = support_span_m('6"')
+    corner = 3.5 * span
+    pts = [(0.0, 0.0, 10.0), (corner, 0.0, 10.0), (corner, 4 * span, 10.0)]
+    placed = [s for s in support_types_kinematic(pts, '6"', insulated=insulated) if s["type"] != "anchor"]
+    along = [(n * span, 0.0, 10.0) if n * span <= corner else (corner, n * span - corner, 10.0) for n in range(8)]
+    expected = [("guide", n) for n in (2, 4, 6)]
+    if insulated:
+        expected = sorted([*expected, *(("shoe", n) for n in range(1, 8))], key=lambda e: (e[1], e[0] == "guide"))
+    assert [(s["type"], s["station_m"]) for s in placed] == [
+        (kind, pytest.approx(n * span, abs=1e-3)) for kind, n in expected
+    ]
+    for support, (_, n) in zip(placed, expected, strict=True):
+        assert support["xyz"] == pytest.approx(along[n])

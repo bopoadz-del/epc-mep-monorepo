@@ -8,8 +8,9 @@ from collections.abc import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
 
-from app.api.errors import ApiError, api_error_handler
+from app.api.errors import ApiError, api_error_handler, http_error_handler
 from app.api.events import BUS
 from app.api.redis_events import RedisEventRelay
 from app.api.routes import router
@@ -72,6 +73,7 @@ app = FastAPI(
 # Starlette types its handler registry against bare Exception; the handler is
 # narrower on purpose, and only ever receives what it is registered for.
 app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
+app.add_exception_handler(HTTPException, http_error_handler)  # type: ignore[arg-type]
 app.include_router(router)
 app.include_router(rules_router)
 

@@ -144,11 +144,11 @@ def polyline_length(points: list[Point3]) -> float:
     return total
 
 
-def support_placeholders(
+def interval_supports(
     points: list[Point3],
     spacing: float = 3.0,
 ) -> list[dict[str, Any]]:
-    """Place support markers along the route at approximate intervals."""
+    """Place supports along the route at a regular interval."""
     if len(points) < 2 or spacing <= 0:
         return []
     supports: list[dict[str, Any]] = []
@@ -164,10 +164,10 @@ def support_placeholders(
             supports.append(
                 {
                     "id": f"SUP-{len(supports)+1:03d}",
-                    "type": "placeholder",
+                    "type": "interval",
                     "xyz": list(pos),
                     "station_m": round(next_at, 3),
-                    "note": "Heuristic interval support — not engineered",
+                    "note": "Support at a regular interval — no load calculation behind it",
                 }
             )
             next_at += spacing
@@ -212,10 +212,10 @@ def route_pipeline(
 
     points = manhattan_route(start, end, prefer_order="xzy")
     length = polyline_length(points)
-    supports = support_placeholders_engineered(points, nominal_bore=pipe.nominal_bore)
+    supports = supports_by_span(points, nominal_bore=pipe.nominal_bore)
     if support_spacing != 3.0:
         # explicit override still honoured via interval merge
-        supports = support_placeholders(points, spacing=support_spacing) + [
+        supports = interval_supports(points, spacing=support_spacing) + [
             s for s in supports if s.get("type") in {"near_bend", "near_nozzle"}
         ]
     out: dict[str, Any] = {
@@ -275,9 +275,9 @@ def generate_supports_from_routes(graph: TopologyGraph, support_spacing: float =
             "supports": all_supports,
             "count": len(all_supports),
             "spacing_m": support_spacing,
-            "note": "Placeholder supports at intervals — not load-rated",
+            "note": "Supports at regular intervals — not load-rated",
         },
-        message=f"{len(all_supports)} support placeholders",
+        message=f"{len(all_supports)} supports",
     )
 
 
@@ -742,9 +742,9 @@ def route_pipeline_astar(
     if flipped:
         pts = list(reversed(pts))
     length = polyline_length(pts)
-    supports = support_placeholders_engineered(pts, nominal_bore=pipe.nominal_bore)
+    supports = supports_by_span(pts, nominal_bore=pipe.nominal_bore)
     if support_spacing != 3.0:
-        supports = support_placeholders(pts, spacing=support_spacing) + [
+        supports = interval_supports(pts, spacing=support_spacing) + [
             s for s in supports if s.get("type") in {"near_bend", "near_nozzle"}
         ]
     bend_count = int(result.get("bends") or max(0, len(pts) - 2))
@@ -861,14 +861,14 @@ def get_route(graph: TopologyGraph, line_id: str) -> dict[str, Any]:
     return graph.routes[line_id]
 
 
-def support_placeholders_engineered(
+def supports_by_span(
     points: list[Point3],
     nominal_bore: str | None = None,
     extra_near_bends_m: float = 0.5,
 ) -> list[dict[str, Any]]:
     """Place supports by MSS SP-58 span, plus within 0.5 m of bends and ends (nozzles)."""
     span = table_support_span(nominal_bore)
-    supports = support_placeholders(points, spacing=span)
+    supports = interval_supports(points, spacing=span)
     # Extra near bends and nozzles (route ends)
     extras: list[dict[str, Any]] = []
     # ends

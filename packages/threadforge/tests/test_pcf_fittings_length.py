@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from tests.crafted import _crafted
 from threadforge.generators import write_pcf_text
 from threadforge.ingest_dexpi import load_fixture
 from threadforge.pcf_reader import (
@@ -74,3 +77,20 @@ def test_pcf_fittings_non_zero_reducer_flange_gasket_valve():
 def test_pcf_six_inch_flange_uses_25_4():
     from threadforge.tables import flange_thickness_m
     assert abs(flange_thickness_m('6"') * 1000 - 25.4) < 1e-9
+
+
+@pytest.mark.parametrize("start", [(0.0, 0.0, 0.0), (4.0, -7.0, 12.0)])
+@pytest.mark.parametrize("run", [(0.0, 0.0, 10.0), (10.0, 0.0, 0.0), (0.0, -10.0, 0.0), (0.0, 0.0, -10.0)])
+@pytest.mark.parametrize("station", [2.5, 6.0])
+def test_a_fitting_sits_where_the_drawing_says_whichever_way_the_line_runs(start, run, station):
+    end = tuple(a + d for a, d in zip(start, run, strict=True))
+    g = _crafted("L", "L", [start, end], '6"')
+    tag = g.tags["L-T"]
+    tag.engineering.component_class = "VALVE-GATE"
+    tag.engineering.station_m = station
+    doc = parse_pcf(write_pcf_text(g, "L"))
+    assert_contiguous(doc, tol_mm=1.0)
+    (valve,) = [c for c in doc.components if c.kind == "VALVE"]
+    a, b = (e.as_tuple() for e in valve.end_points[:2])
+    middle = [(p + q) / 2 for p, q in zip(a, b, strict=True)]
+    assert middle == pytest.approx([1000 * (s + d * station / 10) for s, d in zip(start, run, strict=True)], abs=1)

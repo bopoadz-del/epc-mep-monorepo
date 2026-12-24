@@ -12,6 +12,7 @@ correct, so a failure names its own cause.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -378,7 +379,7 @@ def arbitration_trap(out_path: str | Path) -> Path:
     return build(specs, out_path, project_name="arbitration trap")
 
 
-def connected_trap(out_path: str | Path) -> Path:
+def connected_trap(out_path: str | Path, others: Sequence[BoxSpec] = ()) -> Path:
     """A model that actually carries connectivity.
 
     Every other fixture, and both public models, omit IfcDistributionPort
@@ -387,16 +388,17 @@ def connected_trap(out_path: str | Path) -> Path:
     and it means the code path that runs when ports *are* present goes untested.
     This fixture exists to exercise it: two duct segments joined end to end by a
     real port connection, so moving one away from the other breaks a joint the
-    model itself asserts.
+    model itself asserts. ``others`` stand in the same model and join nothing.
     """
     specs = [
         BoxSpec("ventilation duct JN-1", "IfcFlowSegment", 2.0, 1.0, 1.0, 1.0, 0.3, 0.3),
         BoxSpec("ventilation duct JN-2", "IfcFlowSegment", 3.0, 1.0, 1.0, 1.0, 0.3, 0.3),
+        *others,
     ]
     path = build(specs, out_path, project_name="connected trap")
 
     f = ifcopenshell.open(str(path))
-    segments = f.by_type("IfcFlowSegment")
+    segments = [s for s in f.by_type("IfcFlowSegment") if " JN-" in s.Name]
     owner = f.by_type("IfcOwnerHistory")[0]
 
     ports = []

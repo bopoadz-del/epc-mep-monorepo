@@ -13,6 +13,7 @@ import ifcopenshell
 import openpyxl
 from pypdf import PdfReader
 
+from tests.pcf_strict import parse_pcf_strict
 from threadforge import agent_tools
 from threadforge.clash import clash_check
 from threadforge.exporters.dxf import export_ga_dxf, export_iso_dxf
@@ -30,7 +31,6 @@ from threadforge.maturity import assess_maturity
 from threadforge.models import JobStage
 from threadforge.mto import build_mto, export_mto
 from threadforge.pcf_reader import parse_pcf
-from threadforge.pcf_strict import parse_pcf_strict
 from threadforge.routing import ensure_routes
 from threadforge.weld_ndt import export_weld_ndt
 

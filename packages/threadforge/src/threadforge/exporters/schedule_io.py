@@ -38,33 +38,34 @@ def _xml_dt(d: str | date | datetime) -> str:
 
 
 def iwp_tasks(look_ahead: dict[str, Any]) -> list[dict[str, Any]]:
-    """IWPs (or work packages tagged IWP) inside a look-ahead payload."""
-    tasks: list[dict[str, Any]] = []
-    for wp in look_ahead.get("work_packages") or []:
-        wtype = str(wp.get("wp_type") or "")
-        if wtype and wtype != "IWP":
-            continue
-        tasks.append(
-            {
-                "id": wp.get("id") or wp.get("iwp_id"),
-                "name": wp.get("name") or wp.get("id"),
-                "start": wp.get("start"),
-                "finish": wp.get("finish"),
-                "wp_id": wp.get("id"),
-            }
-        )
-    if not tasks:
-        for act in look_ahead.get("activities") or []:
-            tasks.append(
-                {
-                    "id": act.get("id"),
-                    "name": act.get("name") or act.get("id"),
-                    "start": act.get("start"),
-                    "finish": act.get("finish"),
-                    "wp_id": act.get("wp_id"),
-                }
-            )
-    return tasks
+    """The IWPs of a look-ahead, or its activities when it holds no IWP.
+
+    ``predecessors`` are the tasks that the schedule says come first and that are in
+    the window too. An IWP takes them from the activities scheduled for it.
+    """
+    activities = look_ahead.get("activities") or []
+    rows = [wp for wp in look_ahead.get("work_packages") or [] if (wp.get("wp_type") or "IWP") == "IWP"]
+    package_of = {act["id"]: act.get("wp_id") for act in activities} if rows else {}
+    before: dict[str, list[str]] = {}
+    for act in activities:
+        task_id = package_of.get(act["id"]) if rows else act["id"]
+        for pred in act.get("predecessors") or []:
+            pred_id = package_of.get(pred) if rows else pred
+            if task_id and pred_id and pred_id != task_id and pred_id not in before.setdefault(task_id, []):
+                before[task_id].append(pred_id)
+    rows = rows or activities
+    ids = {row["id"] for row in rows}
+    return [
+        {
+            "id": row["id"],
+            "name": row.get("name") or row["id"],
+            "start": row["start"],
+            "finish": row["finish"],
+            "wp_id": row["id"] if row.get("wp_type") else row.get("wp_id"),
+            "predecessors": [pred for pred in before.get(row["id"], []) if pred in ids],
+        }
+        for row in rows
+    ]
 
 
 def export_xer(look_ahead: dict[str, Any], path: str | Path) -> Path:
@@ -73,7 +74,7 @@ def export_xer(look_ahead: dict[str, Any], path: str | Path) -> Path:
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        "ERMHDR\t18.8\t2026-09-08\tProject\tadmin\tPrimavera\t",
+        f"ERMHDR\t18.8\t{_iso(look_ahead['from'])}\tProject\tadmin\tPrimavera\t",
         "%T\tPROJECT",
         "%F\tproj_id\tproj_short_name\tproj_name",
         "%R\t1\tTF-LA\tThreadForge look-ahead",
@@ -90,17 +91,17 @@ def export_xer(look_ahead: dict[str, Any], path: str | Path) -> Path:
                     str(t["id"]),
                     str(t["name"]),
                     "TT_Task",
-                    _iso(t.get("start") or look_ahead.get("from") or "2027-03-03"),
-                    _iso(t.get("finish") or look_ahead.get("to") or "2027-03-24"),
+                    _iso(t["start"]),
+                    _iso(t["finish"]),
                 ]
             )
         )
     lines.append("%T\tTASKPRED")
     lines.append("%F\ttask_pred_id\ttask_id\tpred_task_id\tpred_type")
-    pred_n = 0
-    for i in range(2, len(tasks) + 1):
-        pred_n += 1
-        lines.append(f"%R\t{pred_n}\t{i}\t{i - 1}\tPR_FS")
+    number = {t["id"]: i for i, t in enumerate(tasks, start=1)}
+    links = [(number[t["id"]], number[pred]) for t in tasks for pred in t["predecessors"]]
+    for n, (task_no, pred_no) in enumerate(links, start=1):
+        lines.append(f"%R\t{n}\t{task_no}\t{pred_no}\tPR_FS")
     lines.append("%E")
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -144,17 +145,18 @@ def export_mspdi(look_ahead: dict[str, Any], path: str | Path) -> Path:
     SubElement(project, "Name").text = "ThreadForge look-ahead"
     SubElement(project, "Title").text = "TF-LA"
     tasks_el = SubElement(project, "Tasks")
+    number = {t["id"]: i for i, t in enumerate(tasks, start=1)}
     for i, t in enumerate(tasks, start=1):
         task = SubElement(tasks_el, "Task")
         SubElement(task, "UID").text = str(i)
         SubElement(task, "ID").text = str(i)
         SubElement(task, "Name").text = str(t["name"])
-        SubElement(task, "Start").text = _xml_dt(t.get("start") or look_ahead.get("from") or "2027-03-03")
-        SubElement(task, "Finish").text = _xml_dt(t.get("finish") or look_ahead.get("to") or "2027-03-24")
+        SubElement(task, "Start").text = _xml_dt(t["start"])
+        SubElement(task, "Finish").text = _xml_dt(t["finish"])
         SubElement(task, "OutlineLevel").text = "1"
-        if i > 1:
+        for pred in t["predecessors"]:
             link = SubElement(task, "PredecessorLink")
-            SubElement(link, "PredecessorUID").text = str(i - 1)
+            SubElement(link, "PredecessorUID").text = str(number[pred])
             SubElement(link, "Type").text = "1"
     xml = b'<?xml version="1.0" encoding="UTF-8"?>\n' + tostring(project, encoding="utf-8")
     out.write_bytes(xml)

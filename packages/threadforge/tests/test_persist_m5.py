@@ -1,25 +1,39 @@
 """B29–B35: Alembic dual-backend, RBAC, ETag, SSE, MCP, guards, determinism."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
 
+from tests.databases import audit_mutation_blocked, migrate_both, postgres_url
 from threadforge.guards import MAX_UPLOAD_BYTES, GuardError, reject_xml_bomb, reset_rate_limits
 from threadforge.persist import (
     REQUIRED_TABLES,
     ROLES,
     SCHEMA_REVISION,
     SCHEMA_VERSION,
-    audit_mutation_blocked,
+    append_job_event,
+    apply_migrations,
+    artefact_payload,
+    database_url_from_env,
+    find_job_by_key,
+    get_job,
     hash_api_key,
-    migrate_both,
+    infer_kind,
+    list_job_events,
+    lookup_principal,
     new_key_hash,
+    put_job,
+    register_artefact_row,
+    seed_hashed_keys,
+    sqlite_url,
     verify_api_key,
 )
 
@@ -53,11 +67,7 @@ def test_servers_starting_together_on_an_empty_postgres_all_migrate():
     """Several processes migrate one empty database at the same moment; every one must succeed."""
     from sqlalchemy import create_engine, text
 
-    pg_url = os.environ.get("TF_POSTGRES_URL")
-    if not pg_url:
-        from threadforge.persist import start_ephemeral_postgres
-
-        pg_url = start_ephemeral_postgres()
+    pg_url = postgres_url()
     schema = f"together_{os.getpid()}"
     joiner = "&" if "?" in pg_url else "?"
     url = f"{pg_url}{joiner}options=-csearch_path%3D{schema}"
@@ -88,19 +98,102 @@ def test_servers_starting_together_on_an_empty_postgres_all_migrate():
         admin.dispose()
 
 
+@pytest.fixture(params=["sqlite", "postgres"])
+def registry(request, tmp_path):
+    url = sqlite_url(tmp_path / "registry.db") if request.param == "sqlite" else postgres_url()
+    apply_migrations(url)
+    return url
+
+
+def test_a_key_is_found_by_its_secret_and_nothing_else(registry):
+    mine, other = f"key-{uuid.uuid4().hex}", f"key-{uuid.uuid4().hex}"
+    seed_hashed_keys(registry, [("engineer", "write", mine), ("reviewer", "read", other)])
+    assert lookup_principal(registry, mine) == {"role": "engineer", "access": "write"}
+    assert lookup_principal(registry, other) == {"role": "reviewer", "access": "read"}
+    assert lookup_principal(registry, mine[:-1]) is None
+    assert not verify_api_key(mine, "not-a-hash")
+
+
+def test_a_job_and_its_events_are_kept_per_job(registry):
+    a, b = f"job-{uuid.uuid4().hex}", f"job-{uuid.uuid4().hex}"
+    put_job(registry, a, "queued", job_key=f"k-{a}")
+    put_job(registry, b, "queued")
+    put_job(registry, a, "done", extra={"n": 3})
+    assert get_job(registry, a) == {"id": a, "state": "done", "job_key": f"k-{a}", "n": 3}
+    assert get_job(registry, b) == {"id": b, "state": "queued", "job_key": None}
+    assert get_job(registry, "nobody") is None
+    assert find_job_by_key(registry, f"k-{a}") == a
+    assert find_job_by_key(registry, "k-nobody") is None
+    first = append_job_event(registry, a, "queued")
+    append_job_event(registry, b, "queued")
+    second = append_job_event(registry, a, "done", {"n": 3})
+    assert [(e["id"], e["name"], e["data"]) for e in list_job_events(registry, a)] == [
+        (first, "queued", {}),
+        (second, "done", {"n": 3}),
+    ]
+    assert [e["id"] for e in list_job_events(registry, a, after=first)] == [second]
+
+
+def test_an_artefact_is_served_with_the_hash_of_its_bytes_as_they_are_now(registry, tmp_path):
+    job = f"job-{uuid.uuid4().hex}"
+    one, two = tmp_path / "a.pcf", tmp_path / "b.pcf"
+    one.write_bytes(b"first")
+    assert register_artefact_row(registry, job, "pcf", one) == hashlib.sha256(b"first").hexdigest()
+    one.write_bytes(b"changed")
+    changed = hashlib.sha256(b"changed").hexdigest()
+    assert register_artefact_row(registry, job, "pcf", one) == changed
+    assert artefact_payload(registry, job, "pcf") == (b"changed", changed, "application/octet-stream")
+    two.write_bytes(b"second")
+    register_artefact_row(registry, job, "pcf", two)
+    data, digest, media = artefact_payload(registry, job, "pcf")
+    assert json.loads(data) == {
+        "kind": "pcf",
+        "files": {"a.pcf": changed, "b.pcf": hashlib.sha256(b"second").hexdigest()},
+    }
+    assert (digest, media) == (hashlib.sha256(data).hexdigest(), "application/json")
+    assert artefact_payload(registry, job, "ga") is None
+    register_artefact_row(registry, job, "ga", one)
+    one.unlink()
+    assert artefact_payload(registry, job, "ga") is None
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("out/pcf/a.pcf", "pcf"),
+        ("out/iso/a.svg", "isometric"),
+        ("out/qty/quantities.json", "quantities"),
+        ("out/weld/weld_ndt.csv", "weld"),
+        ("out/schedule/schedule.xml", "schedule"),
+        ("elsewhere/model.IFC", "ifc"),
+        ("elsewhere/plan.svg", "isometric"),
+        ("elsewhere/a.json", "elsewhere"),
+        ("a.json", "json"),
+        ("a.bin", "file"),
+    ],
+)
+def test_the_folder_names_the_kind_and_the_suffix_only_where_it_does_not(path, kind):
+    assert infer_kind(Path(path)) == kind
+
+
+def test_the_registry_url_is_the_one_configured_first(monkeypatch, tmp_path):
+    for name in ("TF_DATABASE_URL", "DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TF_DATA", str(tmp_path / "data"))
+    assert database_url_from_env() == sqlite_url(tmp_path / "data" / "registry.db")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://general")
+    assert database_url_from_env() == "postgresql+psycopg://general"
+    monkeypatch.setenv("TF_DATABASE_URL", "postgresql+psycopg://own")
+    assert database_url_from_env() == "postgresql+psycopg://own"
+
+
 def test_audit_append_only_both(tmp_path):
     migrate_both(tmp_path / "reg2.db")
-    from threadforge.persist import sqlite_url
 
     sqlite_blocked = audit_mutation_blocked(sqlite_url(tmp_path / "reg2.db"))
     assert sqlite_blocked["update"] is True
     assert sqlite_blocked["delete"] is True
-    pg_url = os.environ.get("TF_POSTGRES_URL") or os.environ.get("TF_DATABASE_URL") or os.environ.get("DATABASE_URL")
-    if not pg_url or not str(pg_url).startswith("postgres"):
-        from threadforge.persist import start_ephemeral_postgres
-
-        pg_url = start_ephemeral_postgres()
-    pg_blocked = audit_mutation_blocked(pg_url)
+    pg_blocked = audit_mutation_blocked(postgres_url())
     assert pg_blocked["update"] is True
     assert pg_blocked["delete"] is True
 

@@ -58,6 +58,7 @@ def _candidate_out(row: RuleCandidate) -> RuleCandidateOut:
         axis=rule["axis"],
         clause=rule["source"]["clause"],
         quote=rule["quote"],
+        applies_to=rule.get("applies_to"),
         source_doc=row.source_doc,
         source_sha256=row.source_sha256,
         decided_by=row.decided_by,
@@ -158,7 +159,11 @@ def decide_rule(
     principal: Principal = Depends(authenticate),
 ) -> RuleCandidateOut:
     """Approve or reject one rule. A decision already made answers 409, unless
-    ``overturns`` names it and ``note`` says why; both stay in the ledger."""
+    ``overturns`` names it and ``note`` says why; both stay in the ledger.
+
+    ``applies_to`` says what an approved rule governs: ``clearance``, the distance
+    two systems keep, or ``access``, the room a person needs to reach one of them.
+    A clearance rule finds clashes; an access rule is checked on every proposed move."""
     principal.require_project(project_id)
     _get_project(db, project_id)
     candidate = db.get(RuleCandidate, candidate_id)
@@ -173,6 +178,7 @@ def decide_rule(
             note=body.note,
             overturns=body.overturns,
             key_label=principal.name(),
+            applies_to=body.applies_to,
         )
     except AlreadyDecided as exc:
         raise Conflict(

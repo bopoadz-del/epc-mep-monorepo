@@ -22,7 +22,7 @@ Vendored tree: `fixtures/public/dexpi13/`
 ## Pinned checksums (sha256)
 
 Full TrainingTestCases ``dexpi 1.3/example pids/`` XML set (35 files; C08 has 0 upstream XML).
-Per-file ingest counts: ``dexpi13/pins.json``. SHA manifest: ``dexpi13/fetch_manifest.json``.
+SHA manifest: ``dexpi13/fetch_manifest.json``.
 
 | File | sha256 | bytes |
 |---|---|---|

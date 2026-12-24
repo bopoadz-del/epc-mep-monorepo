@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PlantModel xmlns:dex="http://dexpi.org/x" Name="COV" Units="m">
+  <PlantInformation SchemaVersion="4.1.1"/>
+  <Sheet ID="SH-1" Name="S1" Index="1">
+    <Note>n1</Note>
+    <LegendItem Key="k" Value="v"/>
+    <Layer Name="L1"/>
+  </Sheet>
+  <Drawing ID="SH-1" Name="dup"/>
+  <Equipment ID="EQ-A" TagName="EQ-A" Discipline="EQP" StdName="V" PrimaryCode="V"
+             ComponentClass="VESSEL" Service="H2O" VolumeID="VOL-1" SheetID="SH-1"
+             Description="tank">
+    <GenericAttributes>
+      <GenericAttribute Name="UpperLimitDesignPressure" Value="30"/>
+      <GenericAttribute Name="TagNameAssignmentClass" Value="EQ-A"/>
+    </GenericAttributes>
+    <Description>vessel</Description>
+    <Extent Xmin="0" Ymin="0" Xmax="2" Ymax="2"/>
+    <Nozzle ID="NA" TagName="NA" X="0" Y="0" Z="5" Rating="150" Facing="RF" Orientation="N">
+      <GenericAttributes>
+        <GenericAttribute Name="NominalDiameterNumericalValueAssignmentClass" Value="6"/>
+      </GenericAttributes>
+      <Location X="10" Y="20"/>
+      <Association Target="VOL-1"/>
+    </Nozzle>
+  </Equipment>
+  <ProcessEquipment ID="EQ-B" TagName="EQ-B">
+    <Nozzle ID="NB" TagName="NB" X="10" Y="0" Z="5"/>
+  </ProcessEquipment>
+  <ShapeCatalogue>
+    <Nozzle ID="NCAT" TagName="NCAT"/>
+  </ShapeCatalogue>
+  <PipingNetworkSystem ID="SYS-H2O">
+    <GenericAttributes>
+      <GenericAttribute Name="FluidCodeAssignmentClass" Value="H2O"/>
+      <GenericAttribute Name="PipingClassCodeAssignmentClass" Value="150"/>
+      <GenericAttribute Name="MaterialOfConstructionCodeAssignmentClass" Value="CS"/>
+      <GenericAttribute Name="UpperLimitDesignPressure" Value="30"/>
+      <GenericAttribute Name="InsulationTypeAssignmentClass" Value="PU"/>
+    </GenericAttributes>
+    <PipingNetworkSegment ID="PS-1" TagName="L-1" NominalDiameter="6" LineNumber="L-1"
+                          FromID="NA" ToID="NB" VolumeID="VOL-1" SheetID="SH-1">
+      <Connection FromID="NA" ToID="NB"/>
+      <Component ID="V-1" Tag="V-1" Type="GATE" ComponentClass="VALVE"/>
+      <PipingComponent ID="EL-1" Tag="EL-1" Type="ELBOW"/>
+    </PipingNetworkSegment>
+  </PipingNetworkSystem>
+  <PipeLine ID="PL-DUP" LineNumber="L-1"/>
+  <Line ID="LN-2" LineNumber="L-2" NominalBore="DN80" From="NA" To="MISSING"/>
+  <OffPageConnector ID="OPC-OUT" TagName="OPC-1" ComponentClass="FlowOutPipeOffPageConnector">
+    <GenericAttributes>
+      <GenericAttribute Name="CrossPageConnectionAssignmentClass" Value="JOIN-A"/>
+    </GenericAttributes>
+  </OffPageConnector>
+  <FlowInPipeOffPageConnector ID="OPC-IN" TagName="OPC-1B" ComponentClass="FlowInPipeOffPageConnector">
+    <GenericAttributes>
+      <GenericAttribute Name="CrossPageConnectionAssignmentClass" Value="JOIN-A"/>
+    </GenericAttributes>
+  </FlowInPipeOffPageConnector>
+  <PipeOffPageConnectorReference ID="OPCR-1" ReferencedConnectorID="OPC-OUT"/>
+  <Connection FromID="OPC-OUT" ToID="OPC-IN"/>
+  <Instrument ID="FT-1" TagName="FT-1" Type="FT" MeasuredVariable="F" ConnectedTo="PS-1" SheetID="SH-1"/>
+  <InstrumentationFunction ID="IF-1" TagName="IF-1"/>
+  <ProcessInstrumentFunction ID="PIF-1" Name="PIF-1"/>
+  <BatteryLimit ID="BL-1" TagID="NA" Description="BL" Side="battery"/>
+  <PlantAreaBoundary ID="BL-2" Tag="NB"/>
+  <DesignVolume ID="VOL-1" Name="V1" Xmin="0" Ymin="0" Zmin="0" Xmax="20" Ymax="20" Zmax="10" Color="red" Site="S" PlotPlan="P"/>
+  <Volume ID="VOL-2" Name="V2"/>
+  <System ID="SYS-EX" Name="Explicit" Service="H2O">
+    <BoundaryTag ID="NA"/>
+  </System>
+</PlantModel>

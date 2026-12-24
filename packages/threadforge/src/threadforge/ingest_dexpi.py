@@ -21,7 +21,6 @@ from typing import Any
 import defusedxml.ElementTree as ET
 
 from threadforge._paths import FIXTURES_DIR
-from threadforge.dexpi_public import file_known_deltas
 from threadforge.graph import TopologyGraph
 from threadforge.models import (
     BatteryLimit,
@@ -1059,7 +1058,6 @@ def validate_xsd(path: str | Path, xsd_path: str | Path | None = None) -> dict[s
     # When validating explicitly against 4.1 while document is 4.1.1, surface known deltas.
     xsd_is_41 = "4.1.1" not in xsd_path.name and xsd_path.name.endswith("4.1.xsd")
     known_list = list(KNOWN_XSD_DELTAS["4.1_vs_4.1.1_RC1"])
-    documented = file_known_deltas(path.name)
 
     def _run_xmlschema() -> dict[str, Any]:
         import xmlschema
@@ -1072,7 +1070,7 @@ def validate_xsd(path: str | Path, xsd_path: str | Path | None = None) -> dict[s
         elif xsd_is_41:
             deltas = known_list
         else:
-            deltas = list(documented)
+            deltas = []
         result: dict[str, Any] = {
             "ok": ok,
             "status": "validated" if ok else "invalid",
@@ -1095,7 +1093,7 @@ def validate_xsd(path: str | Path, xsd_path: str | Path | None = None) -> dict[s
         elif xsd_is_41:
             deltas = known_list
         else:
-            deltas = list(documented)
+            deltas = []
         result = {
             "ok": ok,
             "status": "validated" if ok else "invalid",

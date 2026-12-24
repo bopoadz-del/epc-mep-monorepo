@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 
 import app.api.rules as rules_api
-from app.agents.coordinator import Coordinator, RuleFileMissing, load_project_rules
+from app.agents.coordinator import Coordinator, RuleFileMissing, load_access_rules, load_project_rules
 from app.models import Clash, ModelVersion, Proposal
 from app.pipeline import run_pipeline
 from tests.conftest import GENERATED, make_model_version
+from tests.fixtures.build_fixtures import BoxSpec, connected_trap
 from tests.spec_models import ScriptedModel, requirement
 
 pytestmark = pytest.mark.acceptance
@@ -30,7 +31,7 @@ DRAINS = "Foul drains shall run at least 1600 mm from cable trays."
 def approve(client, project, monkeypatch):
     """Upload a one-clause specification and, on request, approve what it states."""
 
-    def _approve(clause, sentence, a, b, gap, decision="approve"):
+    def _approve(clause, sentence, a, b, gap, decision="approve", **body):
         answer = [requirement(sentence, a, b, gap, clause=clause)]
         monkeypatch.setattr(rules_api, "get_client", lambda: ScriptedModel(answer))
         response = client.post(
@@ -42,16 +43,17 @@ def approve(client, project, monkeypatch):
         if decision:
             done = client.post(
                 f"/projects/{project.id}/rules/{rule['id']}/decision",
-                json={"decision": decision, "reviewer": "an engineer"},
+                json={"decision": decision, "reviewer": "an engineer", **body},
             )
             assert done.status_code == 200, done.text
+            rule = done.json()
         return rule
 
     return _approve
 
 
 def ingest(client, project, name):
-    path = GENERATED / name
+    path = GENERATED / name  # an absolute path stays as it is
     response = client.post(
         f"/projects/{project.id}/models",
         files={"ifc": (path.name, path.read_bytes(), "application/octet-stream")},
@@ -207,10 +209,13 @@ def test_a_rebase_without_a_rule_table_uses_the_versions_own(
     import app.agents.coordinator as coordinator_module
 
     mv, rule_id = judged_version
+    (kept,) = json.loads(Path(mv.rules_path).read_text())
+    room = {**kept, "rule_id": "SPEC-ROOM", "min_gap_mm": 5.0, "applies_to": "access"}
+    Path(mv.rules_path).write_text(json.dumps([kept, room]))
     seen = []
 
     def capture(monitors, ctx):
-        seen.append(project_rule_ids(ctx.rules))
+        seen.append((project_rule_ids(ctx.rules), project_rule_ids(ctx.access_rules)))
         return run_all(monitors, ctx)
 
     run_all = coordinator_module.run_all
@@ -224,7 +229,7 @@ def test_a_rebase_without_a_rule_table_uses_the_versions_own(
     ).first()
     moved = db.query(Proposal).filter_by(clash_id=clash.id, superseded=0).first().element_gid
     coordinator.enqueue_rebase(mv.id, ["somewhere else"], moved, model=model)
-    assert seen and all(ids == {rule_id} for ids in seen)
+    assert seen and all(ids == ({rule_id}, {"SPEC-ROOM"}) for ids in seen)
 
 
 def test_ingesting_a_version_again_keeps_the_rules_it_was_first_judged_with(
@@ -267,3 +272,71 @@ def test_the_rule_file_is_the_versions_own_and_holds_only_kit_rules(judged_versi
     path = Path(mv.rules_path)
     assert path.parent == Path(settings.artifacts_dir) / "rules" and path.stem == mv.id
     assert [r["rule_id"] for r in json.loads(path.read_text(encoding="utf-8"))] == [rule_id]
+
+
+# -- access: room to reach a thing, not distance between services -----------
+SPACE = "Free space of {gap} mm shall be left around ducts for their inspection."
+
+
+@pytest.fixture
+def joined_model(tmp_path):
+    """A duct through a cable tray, in a model that records its joints, so access is all it cannot answer."""
+    return connected_trap(
+        tmp_path / "joined.ifc",
+        others=[
+            BoxSpec("ventilation duct A", "IfcFlowSegment", 8.0, 5.0, 2.0, 0.4, 0.4, 0.4),
+            BoxSpec("electric cable tray B", "IfcFlowSegment", 8.3, 5.0, 2.0, 0.4, 0.4, 0.4),
+        ],
+    )
+
+
+def the_proposal(client, version):
+    ((zone_id, clash),) = zones_with_clashes(client, version["id"])
+    return zone_id, clash, client.get(f"/zones/{zone_id}/proposals").json()[-1]
+
+
+def access_check(proposal):
+    return next(c for c in proposal["monitor_integrity"]["checks"] if c["name"] == "access_preserved")
+
+
+def test_an_approved_access_rule_is_what_makes_a_move_fully_verified(client, project, approve, joined_model):
+    _, _, before = the_proposal(client, ingest(client, project, joined_model))
+    assert (before["verdict"], before["unprovable_checks"]) == ("verified_conditional", ["integrity.access_preserved"])
+
+    rule = approve("8.1", SPACE.format(gap=20), "ventilation", "*", 20, applies_to="access")
+    assert rule["applies_to"] == "access"
+    version = ingest(client, project, joined_model)
+    assert [(r["rule_id"], r["applies_to"]) for r in version["stats"]["project_rules"]] == [(rule["rule_id"], "access")]
+    _, clash, after = the_proposal(client, version)
+    assert clash["rule_id"] != rule["rule_id"], "an access rule is not a separation between services"
+    assert (after["verdict"], after["unprovable_checks"]) == ("verified", [])
+    assert access_check(after)["status"] == "pass"
+
+
+def test_a_move_that_blocks_the_way_to_a_duct_is_refused(client, project, approve, joined_model):
+    rule = approve("8.1", SPACE.format(gap=900), "ventilation", "*", 900, applies_to="access")
+    zone_id, clash, proposal = the_proposal(client, ingest(client, project, joined_model))
+    assert proposal["verdict"] in ("rejected", "escalated")
+
+    judged, edited = edit(client, zone_id, clash["id"], [0.0, 700.0, 0.0])
+    assert judged["verdict"] == "fail"
+    assert access_check(edited)["data"]["violations"][0]["rule_id"] == rule["rule_id"]
+    judged, edited = edit(client, zone_id, clash["id"], [0.0, 1400.0, 0.0])
+    assert (judged["verdict"], access_check(edited)["status"]) == ("pass", "pass")
+
+
+def test_a_rule_file_from_before_access_rules_holds_clearances(tmp_path):
+    record = {
+        "rule_id": "OLD", "system_a": "gas", "system_b": "*", "min_gap_mm": 50, "axis": "any",
+        "precedence": "project_spec", "source": {"doc": "d", "clause": "1", "text_hash": "h"},
+    }
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps([record]), encoding="utf-8")
+    assert "OLD" in {r.rule_id for r in load_project_rules(path)}
+    assert load_access_rules(path) == []
+    path.write_text(json.dumps([{**record, "applies_to": "access"}]), encoding="utf-8")
+    assert "OLD" not in {r.rule_id for r in load_project_rules(path)}
+    assert [r.rule_id for r in load_access_rules(path)] == ["OLD"]
+    assert load_access_rules(None) == []
+    with pytest.raises(RuleFileMissing):
+        load_access_rules(tmp_path / "gone.json")

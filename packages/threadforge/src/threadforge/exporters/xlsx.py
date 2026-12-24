@@ -6,8 +6,9 @@ Column contract: docs/exports.md
 from __future__ import annotations
 
 import io
+import re
 import zipfile
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,15 +50,27 @@ TIEIN_COLUMNS = [
 ]
 
 
-def _rewrite_xlsx_deterministic(path: Path) -> None:
-    """Normalize zip member timestamps so MCP/HTTP export hashes match."""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(path, "r") as zin, zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+#: The one date a workbook carries, so the same plant always gives the same bytes.
+_STAMP = datetime(2026, 1, 1, tzinfo=UTC)
+_MODIFIED = re.compile(rb"(<dcterms:modified[^>]*>)[^<]*")
+
+
+def save_workbook(wb: Any, path: Path) -> None:
+    """Save with fixed authorship and times: openpyxl writes the clock into the file and its zip entries."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.properties.creator = wb.properties.lastModifiedBy = "ThreadForge"
+    wb.properties.created = _STAMP
+    raw = io.BytesIO()
+    wb.save(raw)
+    stamp = _STAMP.strftime("%Y-%m-%dT%H:%M:%SZ").encode()
+    with zipfile.ZipFile(raw) as zin, zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
         for name in sorted(zin.namelist()):
-            info = zipfile.ZipInfo(filename=name, date_time=(2026, 1, 1, 0, 0, 0))
+            data = zin.read(name)
+            if name == "docProps/core.xml":
+                data = _MODIFIED.sub(rb"\g<1>" + stamp, data)
+            info = zipfile.ZipInfo(filename=name, date_time=_STAMP.timetuple()[:6])
             info.compress_type = zipfile.ZIP_DEFLATED
-            zout.writestr(info, zin.read(name))
-    path.write_bytes(buf.getvalue())
+            zout.writestr(info, data)
 
 
 def _aid(prefix: str) -> str:
@@ -184,7 +197,6 @@ def export_lists_xlsx(
         raise ImportError("pip install openpyxl") from exc
 
     out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
     sheets = {
         "lines": (LINE_COLUMNS, line_rows(graph)),
         "valves": (VALVE_COLUMNS, valve_rows(graph)),
@@ -201,14 +213,8 @@ def export_lists_xlsx(
         ws.append(list(cols))
         for row in rows:
             ws.append([row.get(c, "") for c in cols])
-    from datetime import datetime
 
-    wb.properties.creator = "ThreadForge"
-    wb.properties.lastModifiedBy = "ThreadForge"
-    wb.properties.created = datetime(2026, 1, 1, tzinfo=UTC)
-    wb.properties.modified = datetime(2026, 1, 1, tzinfo=UTC)
-    wb.save(str(out))
-    _rewrite_xlsx_deterministic(out)
+    save_workbook(wb, out)
     counts = {name: len(rows) for name, (_c, rows) in sheets.items()}
     return ArtefactDescriptor(
         id=_aid("XLSX"),

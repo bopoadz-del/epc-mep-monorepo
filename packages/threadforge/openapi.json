@@ -472,6 +472,23 @@
               }
             ],
             "title": "Job Key"
+          },
+          "documents": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "ifc",
+                "dxf",
+                "pdf",
+                "xlsx",
+                "mto",
+                "weld",
+                "schedule"
+              ]
+            },
+            "type": "array",
+            "title": "Documents",
+            "default": []
           }
         },
         "type": "object",

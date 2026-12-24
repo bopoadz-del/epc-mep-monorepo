@@ -83,20 +83,6 @@ def segment_distance(
     return dist, c1, c2
 
 
-def capsule_capsule(
-    p1: Point3, q1: Point3, r1: float, p2: Point3, q2: Point3, r2: float
-) -> dict[str, Any]:
-    dist, c1, c2 = segment_distance(p1, q1, p2, q2)
-    penetration = (r1 + r2) - dist
-    return {
-        "distance": dist,
-        "penetration": penetration,
-        "point_a": c1,
-        "point_b": c2,
-        "hard": penetration > 1e-9,
-    }
-
-
 def capsule_aabb(
     p: Point3, q: Point3, radius: float, box: tuple[float, float, float, float, float, float]
 ) -> dict[str, Any]:
@@ -107,25 +93,6 @@ def capsule_aabb(
         "distance": best,
         "penetration": penetration,
         "point_a": best_pt,
-        "hard": penetration > 1e-9,
-    }
-
-
-def capsule_cylinder(
-    p: Point3,
-    q: Point3,
-    radius: float,
-    axis_a: Point3,
-    axis_b: Point3,
-    cyl_radius: float,
-) -> dict[str, Any]:
-    dist, c1, c2 = segment_distance(p, q, axis_a, axis_b)
-    penetration = (radius + cyl_radius) - dist
-    return {
-        "distance": dist,
-        "penetration": penetration,
-        "point_a": c1,
-        "point_b": c2,
         "hard": penetration > 1e-9,
     }
 
@@ -257,7 +224,11 @@ def clash_check(
     routes: list[dict[str, Any]] | None = None,
     clearance: float = 0.025,
 ) -> dict[str, Any]:
-    """Check hard (dist < r1+r2) and soft (dist < r1+r2+clearance) clashes.
+    """Check pipes against pipes, steel and valve access.
+
+    Two pipes clash hard when their steel overlaps, or when the insulation of either
+    reaches the other (category ``insulation``). They clash soft when the space left
+    between their outer surfaces, insulation included, is less than ``clearance``.
 
     Skips:
     - pairs that share a connection node (same from/to nozzle or Connection)
@@ -282,26 +253,30 @@ def clash_check(
             if _shares_connection_node(active[i], active[j], graph):
                 skipped_shared += 1
                 continue
-            s1 = _route_segments(active[i])
-            s2 = _route_segments(active[j])
             # Inter-line only — never compare a line's own consecutive segments
-            for a1, b1, r1 in s1:
-                for a2, b2, r2 in s2:
+            for (a1, b1, bare1), (_, _, r1) in zip(
+                _route_segments(active[i]), _route_segments_insulated(active[i], graph), strict=True
+            ):
+                for (a2, b2, bare2), (_, _, r2) in zip(
+                    _route_segments(active[j]), _route_segments_insulated(active[j], graph), strict=True
+                ):
                     dist, c1, c2 = segment_distance(a1, b1, a2, b2)
-                    sum_r = r1 + r2
-                    if dist < sum_r - 1e-9:
-                        kind = "hard"
-                        penetration = sum_r - dist
-                    elif dist < sum_r + clearance:
-                        kind = "soft"
-                        penetration = (sum_r + clearance) - dist
+                    category = "pipe_vs_pipe"
+                    if dist < bare1 + bare2 - 1e-9:
+                        kind, reach = "hard", bare1 + bare2
+                    elif dist < r1 + r2 - 1e-9:
+                        # The steel is clear and the insulation is not.
+                        kind, reach, category = "hard", r1 + r2, "insulation"
+                    elif dist < r1 + r2 + clearance - 1e-9:
+                        kind, reach = "soft", r1 + r2 + clearance
                     else:
                         continue
                     clashes.append(
                         {
                             "kind": kind,
+                            "category": category,
                             "distance_m": round(dist, 6),
-                            "penetration_m": round(penetration, 6),
+                            "penetration_m": round(reach - dist, 6),
                             "location": {
                                 "a": [round(x, 4) for x in c1],
                                 "b": [round(x, 4) for x in c2],
@@ -336,38 +311,6 @@ def clash_check(
                         }
                     )
 
-    # --- insulation OD (B36.10 OD + 2t) ---
-    for i in range(len(active)):
-        for j in range(i + 1, len(active)):
-            if _shares_connection_node(active[i], active[j], graph):
-                continue
-            ins_i = _insulation_mm(active[i], graph)
-            ins_j = _insulation_mm(active[j], graph)
-            if ins_i <= 0 and ins_j <= 0:
-                continue
-            s1 = _route_segments_insulated(active[i], graph)
-            s2 = _route_segments_insulated(active[j], graph)
-            bare1 = _route_segments(active[i])
-            bare2 = _route_segments(active[j])
-            for (a1, b1, r1), (_, _, rb) in zip(s1, bare1, strict=True):
-                for (a2, b2, r2), (_, _, rd) in zip(s2, bare2, strict=True):
-                    dist, c1, c2 = segment_distance(a1, b1, a2, b2)
-                    if dist < (r1 + r2) - 1e-9 and dist >= (rb + rd) - 1e-9:
-                        clashes.append(
-                            {
-                                "kind": "hard",
-                                "category": "insulation",
-                                "distance_m": round(dist, 6),
-                                "penetration_m": round((r1 + r2) - dist, 6),
-                                "location": {
-                                    "a": [round(x, 4) for x in c1],
-                                    "b": [round(x, 4) for x in c2],
-                                },
-                                "tags": [active[i].get("line_number"), active[j].get("line_number")],
-                                "line_ids": [active[i].get("line_id"), active[j].get("line_id")],
-                            }
-                        )
-
     # --- valve handwheel 600 mm hemisphere ---
     for site in _valve_sites(graph, active):
         for route in active:
@@ -388,9 +331,6 @@ def clash_check(
                             "rule": ACCESS_RULE,
                         }
                     )
-
-    for c in clashes:
-        c.setdefault("category", "pipe_vs_pipe")
 
     hard = [c for c in clashes if c["kind"] == "hard"]
     soft = [c for c in clashes if c["kind"] == "soft"]

@@ -176,13 +176,6 @@ def A05() -> tuple[bool, str]:
                 flagged += 1
             elif a.path and "FABRICATED" in Path(a.path).read_text(encoding="utf-8", errors="replace"):
                 flagged += 1
-            elif (g.routes.get(lid) or {}).get("geometry_source") == "fabricated":
-                # artefact must carry flag in payload
-                if (a.payload or {}).get("geometry_source") != "fabricated":
-                    # force fail unless payload set
-                    pass
-                else:
-                    flagged += 1
     from threadforge.maturity import assess_maturity
     from threadforge.models import MaturityLevel
     level = assess_maturity(g)
@@ -335,7 +328,7 @@ def A08() -> tuple[bool, str]:
 
 def A09() -> tuple[bool, str]:
     from threadforge.ingest_dexpi import load_fixture
-    from threadforge.routing import ensure_routes, support_placeholders_engineered
+    from threadforge.routing import ensure_routes, supports_by_span
 
     g = load_fixture("sample_pid_rich.xml")
     ensure_routes(g)
@@ -344,7 +337,7 @@ def A09() -> tuple[bool, str]:
     for lid, pipe in g.pipelines.items():
         r = g.routes[lid]
         pts = [(p["x"], p["y"], p["z"]) for p in r["points"]]
-        supports = support_placeholders_engineered(pts, pipe.nominal_bore)
+        supports = supports_by_span(pts, pipe.nominal_bore)
         pinned[lid] = len(supports)
         kinds = {s.get("type") for s in supports}
         if "near_nozzle" not in kinds:
@@ -392,7 +385,7 @@ def A10() -> tuple[bool, str]:
 def A11() -> tuple[bool, str]:
     """Independent PCF parser (not pcf_reader)."""
     try:
-        from threadforge.pcf_strict import parse_pcf_strict
+        from tests.pcf_strict import parse_pcf_strict
     except ImportError:
         return False, "pcf_strict module missing"
     from threadforge.generators import generate_pcf
@@ -1329,13 +1322,14 @@ def B40() -> tuple[bool, str]:
 
 
 def B05() -> tuple[bool, str]:
-    """Vendor TrainingTestCases example PIDs: ingest every file; counts match pins.json."""
+    """Vendor TrainingTestCases example PIDs: ingest every file; counts match tests/dexpi13_counts.json."""
+    from tests.dexpi_samples import entity_counts, expected_counts, vendor_xmls
+
     from eng_common.hashing import file_sha256
-    from threadforge.dexpi_public import entity_counts, load_pins, vendor_xmls
     from threadforge.ingest_dexpi import parse_dexpi_xml
 
     xmls = vendor_xmls()
-    pins = load_pins()["counts"]
+    pins = expected_counts()
     if len(xmls) != len(pins):
         return False, f"xmls={len(xmls)} pins={len(pins)}"
     exceptions: list[str] = []
@@ -1364,39 +1358,18 @@ def B05() -> tuple[bool, str]:
 
 
 def B06() -> tuple[bool, str]:
-    """Each vendor PID validates via xmlschema; known_deltas only if documented per file."""
-    from threadforge.dexpi_public import file_known_deltas, vendor_xmls
+    """Each vendor P&ID validates, by xmlschema, against the schema of its version."""
+    from tests.dexpi_samples import vendor_xmls
+
     from threadforge.ingest_dexpi import validate_xsd
 
-    xmls = vendor_xmls()
-    bad: list[str] = []
-    validated = 0
-    documented_invalid = 0
-    for path in xmls:
-        result = validate_xsd(path)
-        documented = file_known_deltas(path.name)
-        engine = result.get("engine")
-        deltas = result.get("known_deltas") or []
-        if engine != "xmlschema":
-            bad.append(f"{path.name}:engine={engine}")
-            continue
-        if documented:
-            if result.get("ok") is True or list(deltas) != documented:
-                bad.append(f"{path.name}:documented_delta_mismatch ok={result.get('ok')}")
-            else:
-                documented_invalid += 1
-            continue
-        if (
-            result.get("ok") is True
-            and result.get("status") == "validated"
-            and not deltas
-            and len(result.get("errors") or []) == 0
-        ):
-            validated += 1
-        else:
-            bad.append(f"{path.name}:status={result.get('status')} deltas={deltas[:1]}")
-    ok = not bad and (validated + documented_invalid) == len(xmls) and len(xmls) >= 30
-    return ok, f"validated={validated} documented_invalid={documented_invalid} bad={bad[:5] or 'none'}"
+    results = {path.name: validate_xsd(path) for path in vendor_xmls()}
+    bad = [
+        f"{name}:{r.get('status')}"
+        for name, r in results.items()
+        if r.get("engine") != "xmlschema" or r.get("status") != "validated" or r.get("errors")
+    ]
+    return not bad and len(results) >= 30, f"validated={len(results) - len(bad)} bad={bad[:5] or 'none'}"
 
 
 _PINNED_VENDOR_ONLY = [
@@ -1457,11 +1430,12 @@ def B07() -> tuple[bool, str]:
 
 def B08() -> tuple[bool, str]:
     """C03 Equinor branch count pinned; C01 branch routes start at tee stub, not nozzle."""
-    from threadforge.dexpi_public import load_pins
+    from tests.dexpi_samples import expected_counts
+
     from threadforge.ingest_dexpi import load_fixture
     from threadforge.routing import fitting_stub_xyz, nozzle_point, route_pipeline
 
-    pins = load_pins()["counts"]
+    pins = expected_counts()
     g3 = load_fixture("C03V04-VER.EX02.xml")
     pinned = int(pins["C03V04-VER.EX02.xml"]["branches"])
     computed = int(g3.metadata.get("branch_count") or 0)
@@ -1499,8 +1473,8 @@ def B09() -> tuple[bool, str]:
     import tempfile
 
     from openpyxl import load_workbook
+    from tests.dexpi_samples import expected_counts
 
-    from threadforge.dexpi_public import load_pins
     from threadforge.exporters.xlsx import (
         INSTRUMENT_COLUMNS,
         LINE_COLUMNS,
@@ -1512,7 +1486,7 @@ def B09() -> tuple[bool, str]:
     from threadforge.ingest_dexpi import load_fixture
 
     g = load_fixture("C01V04-VER.EX01.xml")
-    pinned = load_pins()["counts"]["C01V04-VER.EX01.xml"]["xlsx"]
+    pinned = expected_counts()["C01V04-VER.EX01.xml"]["xlsx"]
     computed = list_row_counts(g)
     if computed != pinned:
         return False, f"counts={computed} pin={pinned}"
@@ -1581,7 +1555,7 @@ def B10() -> tuple[bool, str]:
 
 def B11() -> tuple[bool, str]:
     """Rack tiers: documented table; rich pin; A* Z order; no capsule overlap."""
-    from tests.crafted import three_service_rack_graph
+    from tests.crafted import median_z_in_rack, three_service_rack_graph
     from tests.pins import RICH_TIER_PIN
 
     from threadforge.clash import clash_check, segment_distance
@@ -1589,7 +1563,6 @@ def B11() -> tuple[bool, str]:
     from threadforge.rack import (
         DEFAULT_TIER_Z,
         assign_rack_tier,
-        median_z_in_rack,
         rack_xy_aabb,
     )
     from threadforge.routing import generate_routes_astar
@@ -1673,7 +1646,7 @@ def B13() -> tuple[bool, str]:
     from threadforge.flexibility import STATUS_NEEDS, STATUS_NO_TEMP, screen_graph, thermal_y_mm
     from threadforge.ingest_dexpi import load_fixture
     from threadforge.routing import generate_routes_astar
-    from threadforge.tables import B31_3_319_4_1_K_SI, table_c1_epsilon_mm_per_m
+    from threadforge.tables import flexibility_limit_k1, table_c1_epsilon_mm_per_m
 
     g = load_fixture("sample_pid_rich.xml")
     generate_routes_astar(g)
@@ -1687,13 +1660,13 @@ def B13() -> tuple[bool, str]:
     y_ok = abs(float(scr["Y_mm"]) - thermal_y_mm(200.0, 10.0)) < 1e-6
     eps = table_c1_epsilon_mm_per_m(200.0)
     ratio_fail = scr["status"] == STATUS_NEEDS and (
-        scr["ratio"] == "inf" or float(scr["ratio"]) > B31_3_319_4_1_K_SI
+        scr["ratio"] == "inf" or float(scr["ratio"]) > flexibility_limit_k1(200.0)
     )
     loop_ok = (
         loop.get("kind") == "u_loop"
         and float(loop.get("protrusion_m") or 0) > 0
         and loop.get("proposed_ratio") is not None
-        and float(loop["proposed_ratio"]) <= B31_3_319_4_1_K_SI
+        and float(loop["proposed_ratio"]) <= flexibility_limit_k1(200.0)
         and "319.4.1" in (loop.get("formula") or "")
     )
     ok = cite_ok and y_ok and ratio_fail and loop_ok and len(rich) == 4
@@ -2255,6 +2228,8 @@ def B26() -> tuple[bool, str]:
 
 def B27() -> tuple[bool, str]:
     """Revise one line → dirty set exact; untouched hashes identical for all 12 kinds."""
+    from tests.kind_files import write_kind_file
+
     from threadforge.cascade import CASCADE_KINDS_12, CascadeEngine
     from threadforge.ingest_dexpi import load_fixture
     from threadforge.routing import generate_routes_astar
@@ -2271,7 +2246,7 @@ def B27() -> tuple[bool, str]:
         hashes: dict[str, str] = {}
         for lid in (a, b):
             for kind in CASCADE_KINDS_12:
-                art = eng.write_kind_file(kind, lid, root)
+                art = write_kind_file(eng, kind, lid, root)
                 if not art.path:
                     return False, f"no path {kind.value}/{lid}"
                 hashes[art.id] = _sha(Path(art.path))
@@ -2337,7 +2312,9 @@ def B28() -> tuple[bool, str]:
 
 def B29() -> tuple[bool, str]:
     """Alembic head identical on SQLite and Postgres (revision + tables)."""
-    from threadforge.persist import REQUIRED_TABLES, SCHEMA_REVISION, SCHEMA_VERSION, migrate_both
+    from tests.databases import migrate_both
+
+    from threadforge.persist import REQUIRED_TABLES, SCHEMA_REVISION, SCHEMA_VERSION
 
     with tempfile.TemporaryDirectory() as td:
         both = migrate_both(Path(td) / "reg.db")
@@ -2358,10 +2335,10 @@ def B29() -> tuple[bool, str]:
 
 def B30() -> tuple[bool, str]:
     """3 roles, hashed keys (not plaintext), append-only audit ledger."""
+    from tests.databases import audit_mutation_blocked, migrate_both
+
     from threadforge.persist import (
         ROLES,
-        audit_mutation_blocked,
-        migrate_both,
         new_key_hash,
         seed_hashed_keys,
         sqlite_url,

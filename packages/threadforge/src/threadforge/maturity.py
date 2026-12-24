@@ -164,10 +164,6 @@ def assess_maturity(graph: TopologyGraph, job: JobPipeline | None = None) -> dic
     }
 
 
-class MaturityGateError(PermissionError):
-    """Raised when an export/action is refused due to insufficient maturity."""
-
-
 def maturity_check(
     current: MaturityLevel,
     required: MaturityLevel = MaturityLevel.IFC,
@@ -229,17 +225,6 @@ def maturity_check(
     else:
         result["message"] = f"{action} permitted at {current.value}"
     return result
-
-
-def assert_maturity(
-    current: MaturityLevel,
-    required: MaturityLevel = MaturityLevel.IFC,
-    action: str = "export",
-    graph: Any | None = None,
-) -> None:
-    check = maturity_check(current, required, action, graph=graph)
-    if not check["allowed"]:
-        raise MaturityGateError(check["message"])
 
 
 def mark_stage_done(job: JobPipeline, stage: JobStage, message: str = "Done") -> None:

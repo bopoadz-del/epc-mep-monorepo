@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import ifcopenshell
 import ifcopenshell.guid
 import pytest
 
 from tests.crafted import crafted_hot_line_graph
+from threadforge import generators
 from threadforge._paths import FIXTURES_DIR
 from threadforge.cascade import CascadeEngine
 from threadforge.clash import clash_check
 from threadforge.exporters.ifc_in import load_ifc_obstacles
-from threadforge.generators import build_work_packages, regenerate_dirty
+from threadforge.generators import build_work_packages, generate_pcf, regenerate_dirty
 from threadforge.graph import TopologyGraph
-from threadforge.hydrotest import build_hydrotest_packs
+from threadforge.hydrotest import _pipe_design_temp, build_hydrotest_packs
 from threadforge.ingest_dexpi import load_fixture
 from threadforge.models import (
     ArtefactKind,
@@ -32,17 +34,27 @@ from threadforge.models import (
     WPType,
 )
 from threadforge.mto import build_mto
+from threadforge.pcf_reader import (
+    PCFComponent,
+    PCFDocument,
+    PCFEndPoint,
+    PCFParseError,
+    assert_gasket_flanked_by_flanges,
+    structure_problems,
+)
 from threadforge.routing import (
     _capsule_clearance,
     ensure_routes,
     fitting_stub_xyz,
     get_route,
     has_invented_ends,
+    nozzle_point,
     nozzle_xyz_explicit,
     route_astar,
     segment_aabb_distance,
 )
 from threadforge.schedule_4d import Schedule4D, volumes_adjacent
+from threadforge.spooling import is_weldable_joint, segment_length_m
 from threadforge.tables import mass_per_m, outside_diameter_mm
 
 
@@ -433,3 +445,196 @@ def test_a_job_runs_on_the_file_it_was_given_or_the_built_in_plant(tmp_path, mon
         quantities = json.loads((tmp_path / "jobs" / job / "qty" / "quantities.json").read_text(encoding="utf-8"))
         lines[job] = len(quantities["rows"])
     assert lines == {"built-in": 3, "rich": 4}
+
+
+# -- two pipes side by side: steel, insulation, and the space between ------------
+def _side_by_side(gap_m: float, insulation: dict[str, float], bores: tuple[str, str], clearance: float):
+    """Two parallel lines whose steel is ``gap_m`` apart."""
+    g = TopologyGraph()
+    centre = (outside_diameter_mm(bores[0]) + outside_diameter_mm(bores[1])) / 2000.0 + gap_m
+    routes = []
+    for lid, bore, y in (("A", bores[0], 0.0), ("B", bores[1], centre)):
+        metadata = {"insulation_mm": insulation[lid]} if lid in insulation else {}
+        g.pipelines[lid] = Pipeline(id=lid, line_number=lid, nominal_bore=bore, metadata=metadata)
+        routes.append({
+            "line_id": lid, "line_number": lid, "nominal_bore": bore,
+            "points": [{"x": x, "y": y, "z": 0.0} for x in (0.0, 5.0)],
+        })
+    return centre, clash_check(g, routes=routes, clearance=clearance)
+
+
+@pytest.mark.parametrize("bores", [('6"', '6"'), ('2"', '10"'), ('10"', '2"')])
+@pytest.mark.parametrize("clearance", [0.025, 0.1])
+@pytest.mark.parametrize(
+    "insulation", [{}, {"A": 50.0}, {"B": 50.0}, {"A": 50.0, "B": 80.0}, {"A": 80.0, "B": 50.0}, {"A": 0.0, "B": 30.0}],
+    ids=["bare", "first insulated", "second insulated", "thin and thick", "thick and thin", "zero and thin"],
+)
+def test_what_two_neighbouring_pipes_are_told(insulation, clearance, bores):
+    lagging = sum(insulation.values()) / 1000.0
+    mm = 0.001
+    cases = [
+        (-0.02, "hard", "pipe_vs_pipe", 0.02),
+        (-mm, "hard", "pipe_vs_pipe", mm),
+        (lagging + mm, "soft", "pipe_vs_pipe", clearance - mm),
+        (lagging + clearance - mm, "soft", "pipe_vs_pipe", mm),
+        (lagging + clearance + mm, None, None, None),
+    ]
+    if lagging:
+        cases += [(mm, "hard", "insulation", lagging - mm), (lagging - mm, "hard", "insulation", mm)]
+    for gap, kind, category, depth in cases:
+        centre, report = _side_by_side(gap, insulation, bores, clearance)
+        if kind is None:
+            assert report["clashes"] == [], gap
+            continue
+        (clash,) = report["clashes"]
+        assert (clash["kind"], clash["category"]) == (kind, category), gap
+        assert clash["distance_m"] == pytest.approx(centre, abs=1e-6)
+        assert clash["penetration_m"] == pytest.approx(depth, abs=2e-6)
+        assert clash["line_ids"] == ["A", "B"]
+        assert (report["hard_count"], report["soft_count"]) == ((1, 0) if kind == "hard" else (0, 1))
+
+
+# -- a gasket sits between two flanges --------------------------------------------
+def _chain(kinds: str) -> PCFDocument:
+    return PCFDocument(components=[PCFComponent(kind=k, tag=f"T{i}") for i, k in enumerate(kinds.split())])
+
+
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        "PIPE FLANGE GASKET FLANGE PIPE",
+        "FLANGE GASKET FLANGE",
+        "PIPE FLANGE WELD GASKET SUPPORT FLANGE PIPE",  # welds and supports are not parts of the chain
+        "FLANGE GASKET FLANGE PIPE FLANGE GASKET FLANGE",
+        "PIPE ELBOW PIPE",
+    ],
+)
+def test_a_gasket_between_two_flanges_is_accepted(kinds):
+    assert_gasket_flanked_by_flanges(_chain(kinds))
+
+
+@pytest.mark.parametrize(
+    ("kinds", "says"),
+    [
+        ("GASKET FLANGE PIPE", "edge of chain tag=T0"),
+        ("PIPE FLANGE GASKET", "edge of chain tag=T2"),
+        ("GASKET", "edge of chain tag=T0"),
+        ("SUPPORT GASKET FLANGE", "edge of chain tag=T1"),
+        ("FLANGE GASKET WELD", "edge of chain tag=T1"),
+        ("PIPE GASKET FLANGE", "prev=PIPE, next=FLANGE"),
+        ("FLANGE GASKET PIPE", "prev=FLANGE, next=PIPE"),
+        ("PIPE GASKET VALVE", "prev=PIPE, next=VALVE"),
+        ("FLANGE GASKET GASKET FLANGE", "prev=FLANGE, next=GASKET"),
+        ("FLANGE GASKET FLANGE PIPE GASKET FLANGE", "prev=PIPE, next=FLANGE"),
+        ("FLANGE WELD GASKET WELD PIPE FLANGE", "prev=FLANGE, next=PIPE"),
+    ],
+)
+def test_a_gasket_anywhere_else_is_refused(kinds, says):
+    with pytest.raises(PCFParseError, match=says):
+        assert_gasket_flanked_by_flanges(_chain(kinds))
+
+
+def test_a_pcf_is_read_back_before_it_is_called_ready(monkeypatch, tmp_path):
+    g = load_fixture()
+    good = generate_pcf(g, "LINE-120-P-1001", tmp_path)
+    assert (good.status, good.payload["structure_problems"]) == ("ready", [])
+
+    # The same file with its second pipe moved 40 mm away.
+    text = Path(good.path).read_text(encoding="utf-8")
+    ends = [i for i, line in enumerate(text.splitlines()) if "END-POINT" in line]
+    lines = text.splitlines()
+    parts = lines[ends[2]].split()
+    parts[1] = f"{float(parts[1]) + 40.0:.3f}"
+    lines[ends[2]] = "    " + " ".join(parts)
+    monkeypatch.setattr(generators, "write_pcf_text", lambda *_: "\n".join(lines))
+    bad = generate_pcf(g, "LINE-120-P-1001", tmp_path)
+    assert bad.status == "degraded"
+    assert "gap 40.000 mm" in bad.payload["structure_problems"][0]
+    assert "gap 40.000 mm" in bad.message
+    assert Path(bad.path).is_file()
+
+
+def test_structure_problems_lists_every_kind():
+    def part(kind, a, b, bores=(150.0, 150.0)):
+        ends = [PCFEndPoint(*p, bore) for p, bore in zip((a, b), bores, strict=True)]
+        return PCFComponent(kind=kind, tag=kind, end_points=ends)
+
+    sound = [part("PIPE", (0, 0, 0), (100, 0, 0)), part("REDUCER", (100, 0, 0), (200, 0, 0), (150.0, 100.0)),
+             part("PIPE", (200, 0, 0), (300, 0, 0), (100.0, 100.0))]
+    assert structure_problems(PCFDocument(components=sound)) == []
+    broken = [part("PIPE", (0, 0, 0), (100, 0, 0)), part("GASKET", (103, 0, 0), (103, 0, 0)),
+              part("PIPE", (103, 0, 0), (200, 0, 0), (100.0, 100.0))]
+    text = " | ".join(structure_problems(PCFDocument(components=broken)))
+    for expected in ("gap 3.000 mm", "zero-length GASKET", "not flanked", "bore jump 150.0"):
+        assert expected in text
+
+
+# -- which joints are welded, and how long an elbow is ----------------------------
+def test_only_metal_to_metal_joints_are_welded():
+    kinds = ("PIPE", "ELBOW", "TEE", "REDUCER", "FLANGE", "GASKET", "VALVE")
+    welded = {(a, b) for a in kinds for b in kinds if is_weldable_joint(a, b)}
+    metal = ("PIPE", "ELBOW", "TEE", "REDUCER")
+    assert welded == {(a, b) for a in (*metal, "FLANGE") for b in (*metal, "FLANGE")} - {("FLANGE", "FLANGE")}
+
+
+@pytest.mark.parametrize(("angle", "degrees"), [(None, 90), (9000, 90), (4500, 45), (3000, 30)])
+def test_an_elbow_is_as_long_as_its_arc(angle, degrees):
+    elbow = {"kind": "ELBOW", "a": (0, 0, 0), "b": (1, 1, 0), "centre": (0.3, 0, 0), "angle": angle}
+    assert segment_length_m(elbow) == pytest.approx(math.radians(degrees) * 0.3)
+    assert segment_length_m({**elbow, "r": 0.5}) == pytest.approx(math.radians(degrees) * 0.5)
+
+
+# -- where a line starts -----------------------------------------------------------
+@pytest.mark.parametrize(
+    ("branch", "point"),
+    [
+        ({"xyz": [1, 2, 3]}, (1.0, 2.0, 3.0)),
+        ({"xyz": [1, 2]}, (1.0, 2.0, 5.0)),  # a flat sheet gives no height
+        ({"xyz": [1, 2, None]}, (1.0, 2.0, 5.0)),
+        ({"xyz": [1]}, None),
+        ({"stubs": [{"role": "run"}, {"role": "branch", "xyz": [4, 5, 6]}]}, (4.0, 5.0, 6.0)),
+        ({"stubs": [{"role": "run", "xyz": [7, 8, 9]}]}, (7.0, 8.0, 9.0)),
+        ({"xyz": [1, 2, 3], "stubs": [{"role": "branch", "xyz": [4, 5, 6]}]}, (1.0, 2.0, 3.0)),
+        ({"stubs": []}, None),
+    ],
+)
+def test_a_branch_starts_at_its_tee(branch, point):
+    g = TopologyGraph()
+    g.branches["T"] = branch
+    assert fitting_stub_xyz(g, "T") == point
+    assert fitting_stub_xyz(g, "elsewhere") is None and fitting_stub_xyz(g, None) is None
+
+
+@pytest.mark.parametrize("missing", ["x", "y", "z"])
+def test_a_nozzle_with_a_coordinate_missing_is_not_placed(missing):
+    at = {"x": 1.0, "y": 0.0, "z": 3.0}
+    g = TopologyGraph()
+    g.nozzles["N"] = Nozzle(id="N", equipment_id="E", tag="N", **at)
+    g.nozzles["M"] = Nozzle(id="M", equipment_id="E", tag="M", **{**at, missing: None})
+    for resolve in (nozzle_xyz_explicit, nozzle_point):
+        assert resolve(g, "N") == (1.0, 0.0, 3.0)
+        assert resolve(g, "M") is None
+
+
+@pytest.mark.parametrize(
+    ("generics", "celsius"),
+    [
+        ({"UpperLimitDesignTemperature": "180", "DesignTemperature": "150"}, 180.0),
+        ({"UpperLimitDesignTemperature": "", "DesignTemperature": "150"}, 150.0),
+        ({"DesignTemperature": "n/a"}, None),
+        ({}, None),
+    ],
+)
+def test_a_line_takes_its_design_temperature_from_the_vessel_it_leaves(generics, celsius):
+    g = TopologyGraph()
+    g.tags["V-1"] = Tag(id="V-1", name="V-1", type="equipment", metadata={"generics": generics})
+    g.tags["P-1"] = Tag(id="P-1", name="P-1", type="equipment", metadata={"generics": {"DesignTemperature": "60"}})
+    line = Pipeline(id="L", line_number="L", nominal_bore='4"', from_tag="V-1", to_tag="P-1")
+    # The far end only counts when the near one says nothing.
+    assert _pipe_design_temp(g, line) == (60.0 if celsius is None else celsius)
+    g.nozzles["N1"] = Nozzle(id="N1", equipment_id="V-1", tag="N1")
+    line.from_tag, line.to_tag = "N1", None
+    assert _pipe_design_temp(g, line) == celsius
+    for own in (90, 0, "-20"):  # freezing is a design temperature like any other
+        line.metadata["design_temp_c"] = own
+        assert _pipe_design_temp(g, line) == float(own)

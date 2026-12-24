@@ -5,11 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from eng_common.hashing import file_sha256
-from threadforge.dexpi_public import (
-    entity_counts,
-    load_pins,
-    vendor_xmls,
-)
+from tests.dexpi_samples import entity_counts, expected_counts, vendor_xmls
 from threadforge.ingest_dexpi import parse_dexpi_xml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +14,7 @@ DEXPI13 = ROOT / "fixtures" / "public" / "dexpi13"
 
 def test_b05_vendor_xmls_ingest_and_match_pins():
     xmls = vendor_xmls()
-    pins = load_pins()["counts"]
+    pins = expected_counts()
     assert len(xmls) == len(pins) == 35
     exceptions: list[str] = []
     mismatches: list[str] = []
@@ -44,7 +40,7 @@ def test_b05_manifest_sha_matches_files():
 
     manifest = json.loads((DEXPI13 / "fetch_manifest.json").read_text(encoding="utf-8"))
     by_name = {row["name"]: row for row in manifest if row.get("sha256") and str(row.get("name", "")).endswith(".xml")}
-    pins = load_pins()["counts"]
+    pins = expected_counts()
     for name, exp in pins.items():
         row = by_name[name]
         assert row["sha256"] == exp["sha256"]
@@ -52,23 +48,15 @@ def test_b05_manifest_sha_matches_files():
         assert row.get("license") == "CC-BY-4.0"
 
 
-def test_b06_each_file_validates_xmlschema_known_deltas_documented():
-    from threadforge.dexpi_public import file_known_deltas
+def test_b06_each_file_validates_against_the_schema_of_its_version():
     from threadforge.ingest_dexpi import validate_xsd
 
     for path in vendor_xmls():
         result = validate_xsd(path)
-        documented = file_known_deltas(path.name)
-        assert result.get("engine") == "xmlschema"
-        if documented:
-            assert result.get("ok") is False
-            assert result.get("known_deltas") == documented
-        else:
-            assert result.get("ok") is True
-            assert result.get("status") == "validated"
-            assert result.get("known_deltas") == []
-            assert len(result.get("errors") or []) == 0
-            assert "4.1.1" in str(result.get("xsd") or "") or result.get("schema_version")
+        assert result["engine"] == "xmlschema"
+        assert (result["ok"], result["status"]) == (True, "validated"), path.name
+        assert result["known_deltas"] == [] and result["errors"] == []
+        assert "4.1.1" in result["xsd"]
 
 
 PINNED_VENDOR_ONLY_GAPS = [
@@ -117,7 +105,7 @@ def test_b08_c03_branch_count_and_tee_stub_start():
     from threadforge.ingest_dexpi import load_fixture
     from threadforge.routing import fitting_stub_xyz, nozzle_point, route_pipeline
 
-    pins = load_pins()["counts"]
+    pins = expected_counts()
     g3 = load_fixture("C03V04-VER.EX02.xml")
     pinned = int(pins["C03V04-VER.EX02.xml"]["branches"])
     computed = int(g3.metadata.get("branch_count") or 0)
@@ -163,7 +151,7 @@ def test_b09_c01_xlsx_row_counts_and_columns():
     from threadforge.ingest_dexpi import load_fixture
 
     g = load_fixture("C01V04-VER.EX01.xml")
-    pinned = load_pins()["counts"]["C01V04-VER.EX01.xml"]["xlsx"]
+    pinned = expected_counts()["C01V04-VER.EX01.xml"]["xlsx"]
     computed = list_row_counts(g)
     assert computed == pinned
     import tempfile

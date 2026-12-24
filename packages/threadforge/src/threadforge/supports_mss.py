@@ -11,7 +11,7 @@ Selection, Application, and Installation.
 | Vertical run longer than 6 m           | spring_hanger  | Type 51   |
 
 N = ``GUIDE_EVERY_N_SPANS`` (2). Vertical threshold = ``SPRING_VERTICAL_M`` (6.0).
-``support_placeholders_engineered`` is unchanged (A09 pin).
+``routing.supports_by_span`` spaces the simpler interval supports.
 """
 
 from __future__ import annotations

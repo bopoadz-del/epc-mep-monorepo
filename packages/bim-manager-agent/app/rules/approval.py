@@ -31,12 +31,18 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.blocks import clearance_rules
 from app.ledger import transition
 from app.models import RULE_CANDIDATE_STATUSES, RuleCandidate
 from app.rules import KIT_FIELDS
 from app.rules.requirement import same_requirement
 
 STATUS_PENDING, STATUS_APPROVED, STATUS_REJECTED = RULE_CANDIDATE_STATUSES
+
+#: What an approved figure governs. The sentence alone does not settle it ("600 mm
+#: shall be kept clear in front of panels"), so the person approving it says which:
+#: the distance two systems keep, or the room somebody needs to reach one of them.
+GOVERNS_CLEARANCE, GOVERNS_ACCESS = "clearance", "access"
 
 
 class NotApproved(Exception):
@@ -101,6 +107,7 @@ def decide(
     note: str | None = None,
     overturns: str | None = None,
     key_label: str | None = None,
+    applies_to: str = GOVERNS_CLEARANCE,
 ) -> RuleCandidate:
     """Approve or reject exactly one candidate, and write it to the ledger.
 
@@ -110,7 +117,11 @@ def decide(
     ``overturns`` names the standing decision this one replaces. Without it, or
     when it names something other than what the row now says, a decided candidate
     raises :class:`AlreadyDecided`; with it, a note giving the reason is required.
+
+    ``applies_to`` says what an approved rule governs, ``clearance`` or ``access``.
     """
+    if applies_to not in (GOVERNS_CLEARANCE, GOVERNS_ACCESS):
+        raise ValueError(f"a rule governs clearance or access, not {applies_to!r}")
     reviewer, note = reviewer.strip(), (note or "").strip() or None
     if not reviewer:
         raise NotApproved("a decision must name the person making it")
@@ -141,10 +152,13 @@ def decide(
             "source_sha256": candidate.source_sha256,
             "clause": candidate.payload["source"]["clause"],
             "min_gap_mm": candidate.payload["min_gap_mm"],
+            "applies_to": applies_to if approve else None,
             "note": note,
             "key_label": key_label,
         },
     )
+    if approve:
+        candidate.payload = {**candidate.payload, "applies_to": applies_to}
     candidate.decided_by = reviewer
     candidate.decided_at = datetime.now(UTC)
     candidate.note = note
@@ -153,9 +167,12 @@ def decide(
 
 
 def approved_rules(session: Session, project_id: str) -> list[dict[str, Any]]:
-    """The project's approved candidates, in the shape the kit's loader accepts."""
+    """The project's approved candidates: the kit's own fields plus ``applies_to``."""
     return [
-        {key: candidate.payload[key] for key in KIT_FIELDS}
+        {
+            **{key: candidate.payload[key] for key in KIT_FIELDS},
+            "applies_to": candidate.payload.get("applies_to", GOVERNS_CLEARANCE),
+        }
         for candidate in candidates_for(session, project_id)
         if candidate.status == STATUS_APPROVED
     ]
@@ -170,3 +187,21 @@ def write_rule_file(session: Session, project_id: str, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(approved_rules(session, project_id), indent=2), encoding="utf-8")
     return path
+
+
+def read_rule_file(path: str | Path, applies_to: str) -> list[Any]:
+    """The rules of one kind in a file ``write_rule_file`` wrote, cited like any other.
+
+    A file without ``applies_to`` was written before there were two kinds; its
+    rules are clearances.
+    """
+    records = json.loads(Path(path).read_text(encoding="utf-8"))
+    return list(
+        clearance_rules.load_rules(
+            [
+                {key: value for key, value in record.items() if key != "applies_to"}
+                for record in records
+                if record.get("applies_to", GOVERNS_CLEARANCE) == applies_to
+            ]
+        )
+    )

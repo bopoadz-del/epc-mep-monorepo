@@ -21,12 +21,13 @@ import pytest
 
 from tests.crafted import four_line_ifc_graph
 from tests.outputs import product_outputs, routed_graph, tool_results
-from tests.test_coverage_m6 import RICH_XML
 from threadforge.exporters.ifc_in import attach_ifc_obstacles, public_rack_path
 from threadforge.ingest_dexpi import load_fixture, load_fixtures_multi, parse_dexpi_xml
 from threadforge.routing import generate_routes_astar
 
 PACKAGE = Path(__file__).resolve().parents[1]
+# One small plant that uses every kind of element the reader knows.
+RICH_XML = (PACKAGE / "tests" / "every_element.xml").read_bytes()
 RECORDED = PACKAGE / "tests" / "golden" / "current"
 PUBLIC = sorted(p.name for p in (PACKAGE / "fixtures" / "public" / "dexpi13" / "pids").glob("*.xml"))
 

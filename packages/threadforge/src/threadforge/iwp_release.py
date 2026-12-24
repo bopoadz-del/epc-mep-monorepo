@@ -64,6 +64,14 @@ def constraint_record(
     return rec
 
 
+def record_readiness(iwp: WorkPackage, stated: dict[str, bool]) -> None:
+    """Keep what the site reports for one IWP: any of ``CONSTRAINT_KEYS``, each true or false."""
+    unknown = sorted(set(stated) - set(CONSTRAINT_KEYS))
+    if unknown:
+        raise ValueError(f"unknown constraint {', '.join(unknown)}; use {', '.join(CONSTRAINT_KEYS)}")
+    iwp.metadata = {**(iwp.metadata or {}), **{key: bool(value) for key, value in stated.items()}}
+
+
 def release_ready(
     graph: TopologyGraph,
     iwp: WorkPackage,

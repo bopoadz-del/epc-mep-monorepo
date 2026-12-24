@@ -16,6 +16,7 @@ from threadforge.spooling import (
     MASS_CITE,
     SHOP_MAX_LENGTH_M,
     SHOP_MAX_MASS_KG,
+    apply_spooling,
     limits_ok,
 )
 from threadforge.tables import mass_per_m
@@ -118,5 +119,22 @@ def test_rich_spool_weld_counts_pinned():
         "LINE-200-P-1002": {"spools": 5, "welds": 12, "field": 4, "shop": 8},
         "LINE-210-G-2001": {"spools": 2, "welds": 5, "field": 1, "shop": 4},
     }
-    # Placeholder — first run overwrites via assertion message if wrong.
     assert got == expected, got
+
+
+def test_a_heavy_line_of_fittings_is_split_by_weight():
+    """Fittings can't be cut, so the running weight alone decides where a spool ends."""
+    step = 0.4
+    chain = [
+        {"kind": "TEE", "a": (i * step, 0.0, 0.0), "b": ((i + 1) * step, 0.0, 0.0)} for i in range(20)
+    ]
+    out, report = apply_spooling(
+        chain, line_id="L", line_number="L", nominal_bore='36"', schedule="80"
+    )
+    per_piece = mass_per_m('36"', "80") * step
+    fits = int(SHOP_MAX_MASS_KG // per_piece)
+    assert 1 < fits < 10
+    counts = [round(sp["mass_kg"] / per_piece) for sp in report["spools"]]
+    assert counts == [fits] * (20 // fits) + ([20 % fits] if 20 % fits else [])
+    assert not any(sp.get("oversize") for sp in report["spools"])
+    assert sum(1 for piece in out if piece["kind"] == "TEE") == 20

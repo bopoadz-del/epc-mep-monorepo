@@ -87,6 +87,9 @@ class ArtefactKind(str, Enum):
     DXF = "dxf"
     XLSX = "xlsx"
     PDF = "pdf"
+    MTO = "mto"
+    WELD = "weld"
+    SCHEDULE = "schedule"
 
 
 # ---------------------------------------------------------------------------
@@ -360,3 +363,4 @@ class ScheduleActivity(BaseModel):
     finish: date
     man_hours: float | None = None
     status: str = "planned"
+    predecessors: list[str] = Field(default_factory=list)

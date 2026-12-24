@@ -10,18 +10,21 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from eng_common.pipe_sizes import nominal_bore_mm, outside_diameter_mm
+from eng_common.pipe_sizes import nominal_bore_mm, outside_diameter_mm, size_basis
 from threadforge._paths import default_output_dir
-from threadforge.clash import generate_clash_report
+from threadforge.clash import generate_clash_report, line_insulation_mm
 from threadforge.graph import TopologyGraph
+from threadforge.hydrotest import line_flange_class
 from threadforge.models import (
     ArtefactDescriptor,
     ArtefactKind,
     Discipline,
+    Pipeline,
     TestPack,
     WorkPackage,
     WPType,
 )
+from threadforge.pcf_reader import parse_pcf, structure_problems
 from threadforge.routing import (
     ensure_routes,
     generate_routes,
@@ -34,10 +37,12 @@ from threadforge.tables import (
     flange_bolts,
     flange_thickness_m,
     gasket_thickness_m,
+    long_radius_elbow_m,
     mass_per_m,
     next_smaller_bore,
     reducer_face_to_face_m,
     valve_face_to_face_m,
+    wall_basis,
 )
 
 
@@ -53,6 +58,16 @@ def _ensure_dir(path: Path) -> Path:
 # ---------------------------------------------------------------------------
 # Quantities
 # ---------------------------------------------------------------------------
+
+def flanged_joints(graph: TopologyGraph, pipe: Pipeline) -> int:
+    """Flange–gasket–flange joints on a line, as its PCF writes them.
+
+    A gasket tag takes one flange tag as its mate; every other flange tag is a
+    joint of its own.
+    """
+    kinds = [_skey_for_tag(graph, cid)[0] for cid in pipe.component_tags]
+    return max(kinds.count("FLANGE"), kinds.count("GASKET"))
+
 
 def generate_quantities(
     graph: TopologyGraph,
@@ -75,33 +90,18 @@ def generate_quantities(
         schedule = (p.metadata or {}).get("schedule") or "40"
         kg_m = mass_per_m(p.nominal_bore, schedule)
         weight_kg = round(kg_m * float(route["length_m"]), 3)
-        # bolts/gaskets per flange pair
-        n_flange = sum(
-            1
-            for cid in p.component_tags
-            if (graph.tags.get(cid) and (graph.tags[cid].engineering.component_class or "").upper().startswith("FLANGE"))
-            or "FLG" in cid.upper()
-            or "FLANGE" in cid.upper()
-        )
-        bolt_count, bolt_dia = flange_bolts(p.nominal_bore, 150)
-        pairs = max(n_flange // 2, n_flange)  # each flange implies a joint
+        joints = flanged_joints(graph, p)
+        flange_class, class_basis = line_flange_class(graph, p)
+        bolting = flange_bolts(p.nominal_bore, flange_class)
         od = outside_diameter_mm(p.nominal_bore) / 1000.0
         surface_m2 = round(math.pi * od * float(route["length_m"]), 3)
-        insulation_mm = None
-        for key in ("insulation_mm", "InsulationThickness", "InsulationThicknessAssignmentClass"):
-            raw = (p.metadata or {}).get(key)
-            if raw not in (None, ""):
-                try:
-                    insulation_mm = float(raw)
-                    break
-                except (TypeError, ValueError):
-                    continue
-        # Outer surface over insulation when present
-        if insulation_mm and insulation_mm > 0:
-            od_ins = od + 2.0 * (insulation_mm / 1000.0)
-            insulation_m2 = round(math.pi * od_ins * float(route["length_m"]), 3)
-        else:
-            insulation_m2 = 0.0
+        insulation_mm = line_insulation_mm(p)
+        # Outer surface over the insulation, where there is any.
+        insulation_m2 = (
+            round(math.pi * (od + 2.0 * insulation_mm / 1000.0) * float(route["length_m"]), 3)
+            if insulation_mm > 0
+            else 0.0
+        )
         # PCF component count reconciliation (best-effort from fittings on route)
         fittings = route.get("fittings") or []
         pcf_component_count = int(route.get("pcf_component_count") or (len(fittings) + max(len(route.get("points") or []) - 1, 0)))
@@ -118,11 +118,15 @@ def generate_quantities(
                 "geometry_source": route.get("geometry_source", "unknown"),
                 "weight_kg": weight_kg,
                 "mass_kg_per_m": round(kg_m, 3),
-                "bolts": pairs * bolt_count,
-                "bolt_dia_in": bolt_dia,
-                "gaskets": pairs,
+                "bore_basis": size_basis(p.nominal_bore),
+                "wall_basis": wall_basis(p.nominal_bore, schedule),
+                "flange_class": flange_class,
+                "flange_class_basis": class_basis,
+                "bolts": None if bolting is None else joints * bolting[0],
+                "bolt_dia_in": None if bolting is None else bolting[1],
+                "gaskets": joints,
                 "surface_m2": surface_m2,
-                "insulation_mm": insulation_mm,
+                "insulation_mm": insulation_mm or None,
                 "insulation_m2": insulation_m2,
                 "status": "degraded" if route.get("status") == "degraded" else "ready",
             }
@@ -304,16 +308,6 @@ def _is_bend(prev: tuple[float, float, float], cur: tuple[float, float, float], 
     return d1 != d2
 
 
-def _long_radius_m(nominal_bore: str | None) -> float:
-    """Long-radius elbow R = 1.5 × NPS (NPS in inches → metres).
-
-    Citation: ASME B16.9 long-radius elbow centreline radius = 1.5 × NPS.
-    """
-    bore_mm = nominal_bore_mm(nominal_bore)
-    nps_in = bore_mm / 25.4
-    return 1.5 * nps_in * 0.0254
-
-
 def _skey_for_tag(graph: TopologyGraph, tag_id: str) -> tuple[str, str]:
     """Return (component_kind, skey) for a component tag."""
     tag = graph.tags.get(tag_id)
@@ -389,7 +383,7 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
     bore_mm = nominal_bore_mm(pipe.nominal_bore)
     bore_str = f"{bore_mm:.1f}"
     spec = (pipe.metadata or {}).get("spec") or pipe.material or "UNSPEC"
-    R = _long_radius_m(pipe.nominal_bore)
+    R = long_radius_elbow_m(pipe.nominal_bore)
 
     # --- build geometric spine as list of dict events ---
     spine: list[dict[str, _Any]] = []
@@ -451,7 +445,8 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
         placeable.append((cid, kind, skey, station, placement))
     placeable.sort(key=lambda x: x[3])
 
-    # Expand GASKET into FLANGE–GASKET–FLANGE; consume one FLANGE tag per gasket up front
+    # Expand GASKET into FLANGE–GASKET–FLANGE; consume one FLANGE tag per gasket up front.
+    # ``flanged_joints`` counts the same joints for the take-offs.
     expanded: list[dict[str, _Any]] = []
     gasket_count = sum(1 for _, kind, *_ in placeable if kind == "GASKET")
     flange_ids_ordered = [cid for cid, kind, *_ in placeable if kind == "FLANGE"]
@@ -799,7 +794,10 @@ def generate_pcf(
     line_id: str,
     output_dir: Path | None = None,
 ) -> ArtefactDescriptor:
-    """Write a minimal valid-ish PCF text file from centerline stubs."""
+    """Write the PCF of a line, read it back, and say what is wrong with its structure.
+
+    A file with a problem is still written, for a person to look at, and is not ``ready``.
+    """
     pipe = graph.pipelines.get(line_id)
     if pipe is None:
         return ArtefactDescriptor(
@@ -810,6 +808,7 @@ def generate_pcf(
             message=f"Line not found: {line_id}",
         )
     text = write_pcf_text(graph, line_id)
+    problems = structure_problems(parse_pcf(text))
     out_path: Path | None = None
     if output_dir is not None:
         pcf_dir = _ensure_dir(Path(output_dir) / "pcf")
@@ -820,7 +819,7 @@ def generate_pcf(
     return ArtefactDescriptor(
         id=_aid("PCF"),
         kind=ArtefactKind.PCF,
-        status="ready",
+        status="degraded" if problems else "ready",
         path=str(out_path) if out_path else f"artefacts/pcf/{pipe.line_number}.pcf",
         related_lines=[line_id],
         related_tags=list(pipe.component_tags),
@@ -832,11 +831,13 @@ def generate_pcf(
             "route_length_m": float(get_route(graph, line_id).get("length_m") or 0.0),
             "text_preview": "\n".join(text.splitlines()[:20]),
             "bytes": len(text.encode("utf-8")),
+            "structure_problems": problems,
             "spool_count": int((get_route(graph, line_id).get("spools") or {}).get("spool_count") or 0),
             "weld_count": int((get_route(graph, line_id).get("spools") or {}).get("weld_count") or 0),
             "wall": "Exact Autodesk ISOGEN PCF schema needs proprietary docs — see WALLS.md",
         },
-        message="PCF text written" if out_path else "PCF text generated",
+        message=("PCF text written" if out_path else "PCF text generated")
+        + (f"; {len(problems)} structure problem(s): {problems[0]}" if problems else ""),
     )
 
 
@@ -1070,7 +1071,7 @@ def write_routes_artefact(graph: TopologyGraph, output_dir: Path | None = None) 
 
 
 def generate_supports_stub(graph: TopologyGraph, output_dir: Path | None = None) -> ArtefactDescriptor:
-    """Backward-compatible name — placeholder supports along routes."""
+    """Supports at regular intervals along the routes."""
     art = generate_supports_from_routes(graph)
     if output_dir is not None:
         d = _ensure_dir(Path(output_dir) / "supports")

@@ -1,6 +1,6 @@
 """Maturity blocks IFC export when below gate."""
 
-from threadforge.maturity import MaturityGateError, assert_maturity, maturity_check
+from threadforge.maturity import maturity_check
 from threadforge.models import MaturityLevel
 
 
@@ -15,14 +15,6 @@ def test_maturity_blocks_ifc_export():
 def test_maturity_allows_when_ifc():
     check = maturity_check(MaturityLevel.IFC, MaturityLevel.IFC, action="export")
     assert check["allowed"] is True
-
-
-def test_assert_raises():
-    try:
-        assert_maturity(MaturityLevel.L2, MaturityLevel.IFC)
-        raise AssertionError("expected MaturityGateError")
-    except MaturityGateError as exc:
-        assert "Refused" in str(exc)
 
 
 def test_agent_tool_maturity_blocks():

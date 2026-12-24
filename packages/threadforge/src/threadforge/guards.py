@@ -61,6 +61,9 @@ def reset_rate_limits() -> None:
         _HITS.clear()
 
 
+#: How every IFC file starts (ISO 10303-21); an upload without it has to be XML.
+IFC_SIGNATURE = b"ISO-10303-21;"
+
 # Where a bare name such as ``sample_pid.xml`` is looked up, in this order.
 _FIXTURE_FOLDERS = (
     FIXTURES_DIR,
