@@ -1,0 +1,52 @@
+# A Speckle server for development and for the tests of the Speckle model store.
+#
+#   docker compose -f docker-compose.speckle.yml up -d --wait
+#   uv run python scripts/speckle_dev_token.py        # an account and a token on it
+#
+# On its own project name and network, so it can run beside docker-compose.yml.
+# It has no web pages and no file storage: neither is needed to keep moves.
+name: mep-judge-speckle
+
+services:
+  speckle-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: speckle
+      POSTGRES_PASSWORD: speckle
+      POSTGRES_DB: speckle
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U speckle"]
+      interval: 2s
+      retries: 30
+
+  speckle-redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  speckle:
+    image: speckle/speckle-server:2.25.4
+    environment:
+      CANONICAL_URL: http://127.0.0.1:3000
+      FRONTEND_ORIGIN: http://127.0.0.1:3000
+      BIND_ADDRESS: 0.0.0.0
+      PORT: "3000"
+      POSTGRES_URL: speckle-db
+      POSTGRES_USER: speckle
+      POSTGRES_PASSWORD: speckle
+      POSTGRES_DB: speckle
+      REDIS_URL: redis://speckle-redis
+      SESSION_SECRET: development-only
+      STRATEGY_LOCAL: "true"
+      DISABLE_FILE_UPLOADS: "true"
+      EMAIL: "false"
+    depends_on:
+      speckle-db: {condition: service_healthy}
+      speckle-redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:3000/liveness').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      retries: 60
+    ports: ["127.0.0.1:3000:3000"]

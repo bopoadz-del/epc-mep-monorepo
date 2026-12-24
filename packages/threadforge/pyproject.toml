@@ -1,0 +1,96 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "threadforge"
+version = "2.0.0"
+description = "Agent-native EPC digital-thread MVP: P&ID → topology → layout → piping → AWP/4D"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+authors = [{ name = "ThreadForge Contributors" }]
+dependencies = [
+  # Shared engineering library (hashing, IFC open/world AABB, refused CAD formats,
+  # pipe sizes). Resolved from the monorepo workspace.
+  "eng-common",
+  "pydantic>=2.9",
+  "openpyxl>=3.1",
+  "defusedxml>=0.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0", "ruff>=0.4", "mypy>=1.8", "httpx>=0.27", "hypothesis>=6.0", "coverage>=7.4", "pip-audit>=2.7", "bandit>=1.7", "cyclonedx-bom>=4.0", "pyyaml>=6.0"]
+# The ifcopenshell floor is the version this workspace locks and tests.
+# Floor 0.8.5: mep-judge pins ==0.8.5 in the same workspace, so 0.8.5 is the only version
+# the monorepo lock resolves and tests; a lower floor would advertise an untested range.
+ifc = ["ifcopenshell>=0.9.0.post1", "eng-common[ifc]"]
+dxf = ["ezdxf>=1.0"]
+xsd = ["lxml>=4.9", "xmlschema>=3.3"]
+# Shared with mep-judge: floors raised to mep-judge's so both members declare one range.
+server = ["fastapi>=0.115", "uvicorn>=0.32", "alembic>=1.14", "sqlalchemy>=2.0.36", "psycopg[binary]>=3.2"]
+xlsx = ["openpyxl>=3.1"]
+pdf = ["reportlab>=4.0", "pypdf>=4.0"]
+db = ["alembic>=1.14", "sqlalchemy>=2.0.36", "psycopg[binary]>=3.2"]
+# MCP stdio server (python -m threadforge.mcp_server / threadforge-mcp): imports persist
+# (sqlalchemy) and reads the database URL from threadforge.server (fastapi).
+mcp = ["threadforge[server]"]
+all = ["threadforge[dev,ifc,dxf,xsd,server,xlsx,pdf,db,mcp]"]
+
+[project.scripts]
+threadforge = "threadforge.cli:main"
+threadforge-mcp = "threadforge.mcp_server:main"
+
+# Wheel = the import package plus the runtime data it reads (default fixtures,
+# public DEXPI/IFC/MSPDI fixtures, Alembic migrations). In a wheel that data sits
+# at threadforge/_data/; in a source checkout threadforge._paths finds it beside
+# this file. See src/threadforge/_paths.py.
+[tool.uv.sources]
+eng-common = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/threadforge"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"fixtures" = "threadforge/_data/fixtures"
+"alembic" = "threadforge/_data/alembic"
+"alembic.ini" = "threadforge/_data/alembic.ini"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "src/threadforge",
+  "fixtures",
+  "alembic",
+  "alembic.ini",
+  "tests",
+  "scripts",
+  "agent",
+  "demos",
+  "docs",
+  "openapi.json",
+  "Makefile",
+  "README.md",
+  "LICENSE",
+  "WALLS.md",
+  "ARCHITECTURE.md",
+  "ROADMAP.md",
+  "CHANGELOG.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.coverage.run]
+branch = true
+source = ["threadforge"]
+omit = ["*/IFC4.py"]
+
+[tool.coverage.report]
+skip_empty = true
+exclude_also = [
+  "pragma: no cover",
+  "if TYPE_CHECKING:",
+  "raise NotImplementedError",
+  "raise ImportError",
+]

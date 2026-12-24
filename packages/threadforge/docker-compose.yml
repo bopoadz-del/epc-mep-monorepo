@@ -1,0 +1,23 @@
+services:
+  threadforge:
+    build:
+      # The workspace root, so the image installs from the workspace lock.
+      context: ../..
+      dockerfile: packages/threadforge/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      TF_DATA: /data
+      # Required: the API fails closed (401 on every route but /health) without keys.
+      # role:token:scope pairs, e.g. engineer:<secret>:write,reviewer:<secret>:read — no default is shipped.
+      # Never set TF_ALLOW_ANONYMOUS_WRITE here; it is a local-development opt-in only.
+      TF_API_TOKENS: ${TF_API_TOKENS:?set TF_API_TOKENS (role:token:scope,...)}
+    volumes:
+      - tfdata:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+volumes:
+  tfdata:

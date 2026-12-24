@@ -1,0 +1,77 @@
+name: mep-judge
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mepj
+      POSTGRES_PASSWORD: mepj
+      POSTGRES_DB: mepj
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mepj"]
+      interval: 5s
+      retries: 12
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 12
+
+  api:
+    build:
+      # The workspace root, so the image installs from the workspace lock.
+      context: ../..
+      dockerfile: packages/bim-manager-agent/Dockerfile
+      args:
+        BUILD_SHA: ${BUILD_SHA:-dev}
+    environment:
+      MEPJ_DATABASE_URL: postgresql+psycopg://mepj:mepj@db:5432/mepj
+      MEPJ_REDIS_URL: redis://redis:6379
+      MEPJ_ARTIFACTS_DIR: /data/artifacts
+      MEPJ_UPLOAD_DIR: /data/uploads
+      MEPJ_BUILD_SHA: ${BUILD_SHA:-dev}
+      # No default: a well-known bootstrap key is an open door. Set it in .env.
+      MEPJ_BOOTSTRAP_API_KEY: ${MEPJ_BOOTSTRAP_API_KEY:?set MEPJ_BOOTSTRAP_API_KEY in .env}
+      # Optional, for reading rules out of a specification. Passed on only when
+      # set in .env or the shell; the service's own defaults apply otherwise.
+      ANTHROPIC_API_KEY:
+      MEPJ_LLM_MODEL:
+      MEPJ_MAX_SPEC_BYTES:
+      MEPJ_MAX_SPEC_CHARS:
+      # Optional, to keep moves on a Speckle server instead of on this disk.
+      MEPJ_SPECKLE_HOST:
+      MEPJ_SPECKLE_TOKEN:
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["8000:8000"]
+    volumes:
+      - app-data:/data
+
+  worker:
+    build:
+      # The workspace root, so the image installs from the workspace lock.
+      context: ../..
+      dockerfile: packages/bim-manager-agent/Dockerfile
+      args:
+        BUILD_SHA: ${BUILD_SHA:-dev}
+    command: ["arq", "app.worker.tasks.WorkerSettings"]
+    environment:
+      MEPJ_DATABASE_URL: postgresql+psycopg://mepj:mepj@db:5432/mepj
+      MEPJ_REDIS_URL: redis://redis:6379
+      MEPJ_ARTIFACTS_DIR: /data/artifacts
+      MEPJ_UPLOAD_DIR: /data/uploads
+      MEPJ_SPECKLE_HOST:
+      MEPJ_SPECKLE_TOKEN:
+    depends_on:
+      api: {condition: service_started}
+    volumes:
+      - app-data:/data
+
+volumes:
+  db-data:
+  app-data:

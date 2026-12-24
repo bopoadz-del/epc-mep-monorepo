@@ -1,0 +1,21 @@
+# Context filter for packages/threadforge/Dockerfile (BuildKit reads
+# <Dockerfile>.dockerignore beside the Dockerfile). The context is the workspace
+# root; only the workspace metadata and ThreadForge's runtime files go in.
+*
+!pyproject.toml
+!uv.lock
+!scripts/run_as_app.sh
+!packages/bim-manager-agent/pyproject.toml
+!libs/common/pyproject.toml
+!libs/common/src
+!packages/threadforge/pyproject.toml
+!packages/threadforge/README.md
+!packages/threadforge/LICENSE
+!packages/threadforge/src
+!packages/threadforge/fixtures
+!packages/threadforge/alembic
+!packages/threadforge/alembic.ini
+!packages/threadforge/openapi.json
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info

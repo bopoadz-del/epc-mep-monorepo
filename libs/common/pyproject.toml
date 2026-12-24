@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eng-common"
+version = "0.1.0"
+description = "Shared engineering library for the ThreadForge and mep-judge packages."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+# eng_common.ifc imports ifcopenshell lazily. The floor is the version this
+# workspace locks and tests.
+ifc = ["ifcopenshell>=0.9.0.post1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+eng_common = ["py.typed"]

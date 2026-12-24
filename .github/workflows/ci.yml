@@ -1,0 +1,427 @@
+# One workflow for the whole workspace: ThreadForge (packages/threadforge),
+# mep-judge (packages/bim-manager-agent) and eng-common (libs/common).
+# What each job checks and how to run it locally: docs/CI.md.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch or PR supersedes the run in flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.11.32"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Lock matches every pyproject
+        run: uv lock --check
+      - name: Install (locked)
+        run: uv sync --frozen
+      - name: ruff
+        run: uv run --frozen --no-sync ruff check .
+      - name: mypy
+        run: uv run --frozen --no-sync mypy --config-file mypy.ini packages/threadforge/src libs/common/src packages/bim-manager-agent/app
+      - name: README reference tables match the code
+        run: uv run --frozen --no-sync python scripts/readme_reference.py --check
+      - name: No placeholders in first-party code
+        run: |
+          if grep -rnE "TODO|FIXME|NotImplementedError|pass  # stub|raise NotImplemented" \
+               packages/threadforge/src packages/threadforge/scripts \
+               packages/bim-manager-agent/app packages/bim-manager-agent/scripts \
+               libs/common/src --include="*.py"; then
+            echo "::error::placeholder found -- finish it or remove it"
+            exit 1
+          fi
+          echo "no placeholders"
+      - name: Secret scan of tracked files (fail closed)
+        run: |
+          PATTERNS='(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]{10,})'
+          set +e
+          git grep -nIE "$PATTERNS"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "::error::possible secret committed"; exit 1 ;;
+            1) echo "secret scan clean" ;;
+            *) echo "::error::secret scan did not run (git grep exit $rc)"; exit 1 ;;
+          esac
+
+  test-common:
+    name: test-common
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (locked)
+        run: uv sync --frozen
+      - name: eng-common suite
+        working-directory: libs/common
+        run: uv run --frozen --no-sync pytest -q -p no:cacheprovider tests
+      - name: Workspace smoke test
+        run: uv run --frozen --no-sync pytest -q -p no:cacheprovider tests
+
+  test-threadforge:
+    name: test-threadforge
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tf
+          POSTGRES_PASSWORD: tf
+          POSTGRES_DB: threadforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tf -d threadforge"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TF_POSTGRES_URL: postgresql+psycopg://tf:tf@localhost:5432/threadforge
+    defaults:
+      run:
+        working-directory: packages/threadforge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (locked)
+        working-directory: .
+        run: uv sync --frozen
+      - name: Full suite (Postgres-backed, parallel)
+        run: |
+          uv run --frozen --no-sync pytest -q -p no:cacheprovider -n auto -rs \
+            --junitxml="$RUNNER_TEMP/threadforge-junit.xml"
+      - name: No test was skipped
+        run: |
+          uv run --frozen --no-sync python - "$RUNNER_TEMP/threadforge-junit.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+          tests = sum(int(s.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.get("skipped", 0)) for s in suites)
+          print(f"tests={tests} skipped={skipped}")
+          if tests == 0 or skipped:
+              sys.exit("a skipped test is not a passed one")
+          PY
+      - name: OpenAPI schema diff
+        run: |
+          uv run --frozen --no-sync python scripts/dump_openapi.py "$RUNNER_TEMP/threadforge-openapi.json"
+          if ! diff -u openapi.json "$RUNNER_TEMP/threadforge-openapi.json"; then
+            echo "::error::the ThreadForge OpenAPI schema changed. Review the diff, then commit openapi.json."
+            exit 1
+          fi
+          echo "openapi schema unchanged"
+      - name: Mutation probes
+        run: uv run --frozen --no-sync python scripts/mutation_probes.py
+      - name: Golden baseline PCF fails the contiguity reader
+        run: |
+          uv run --frozen --no-sync python - <<'PY'
+          from pathlib import Path
+
+          from threadforge.pcf_reader import PCFParseError, assert_contiguous, overlaps_pipe_elbow, parse_pcf
+
+          doc = parse_pcf(Path("tests/golden/baseline/pcf/120-P-1001.pcf"))
+          assert overlaps_pipe_elbow(doc), "baseline must show elbow overlap defect"
+          try:
+              assert_contiguous(doc)
+              raise SystemExit("baseline should fail contiguity")
+          except PCFParseError:
+              pass
+          print("baseline defect confirmed")
+          PY
+
+  test-mep-judge:
+    name: test-mep-judge
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mepj
+          POSTGRES_PASSWORD: mepj
+          POSTGRES_DB: mepj
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U mepj -d mepj"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PYTHONPATH: .
+      MEPJ_DATABASE_URL: postgresql+psycopg://mepj:mepj@localhost:5433/mepj
+      MEPJ_REDIS_URL: redis://localhost:6379
+      MEPJ_TEST_SPECKLE_HOST: http://127.0.0.1:3000
+    defaults:
+      run:
+        working-directory: packages/bim-manager-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (locked)
+        working-directory: .
+        run: uv sync --frozen
+      # The kit is the product's judgement. A hand-edited vendored block means
+      # nobody can say what judged a model, so this runs before anything else.
+      - name: Vendored kit matches its pin
+        run: uv run --frozen --no-sync python scripts/vendor_kit.py --check
+      - name: Migration up, down, up
+        run: |
+          uv run --frozen --no-sync alembic upgrade head
+          uv run --frozen --no-sync alembic downgrade base
+          uv run --frozen --no-sync alembic upgrade head
+          uv run --frozen --no-sync alembic current
+      - name: Fetch public fixtures
+        run: bash scripts/fetch_fixtures.sh
+      - name: Fixtures are present and match their provenance
+        working-directory: packages/bim-manager-agent/tests/fixtures/models
+        run: |
+          # A1 is the only test on a real building. A missing or altered model
+          # would turn it into a skip or a different result; neither is a pass.
+          expected=$(sed -n '/^## schependomlaan_design.ifc/,/^## /s/.*sha256:\*\* .\([0-9a-f]\{64\}\).*/\1/p' README.md)
+          if [ -z "$expected" ]; then
+            echo "::error::no sha256 recorded for schependomlaan_design.ifc in tests/fixtures/models/README.md"
+            exit 1
+          fi
+          if [ ! -s schependomlaan_design.ifc ]; then
+            echo "::error::schependomlaan_design.ifc missing -- A1 would skip"
+            exit 1
+          fi
+          echo "$expected  schependomlaan_design.ifc" | sha256sum -c -
+          # Infra-Plumbing.ifc: upstream answers 404 (buildingSMART moved it).
+          # It feeds only scripts/acceptance.py A13, which this workflow does not
+          # run. If a test starts to depend on it, its absence must fail here
+          # instead of turning that test into a silent skip.
+          if [ ! -s Infra-Plumbing.ifc ]; then
+            users=$(grep -rlE "INFRA_PLUMBING|Infra-Plumbing" ../../ --include='*.py' | grep -v '/conftest.py$' || true)
+            if [ -n "$users" ]; then
+              echo "::error::Infra-Plumbing.ifc is unavailable upstream but these tests use it: $users"
+              exit 1
+            fi
+            echo "::warning::Infra-Plumbing.ifc not fetched (upstream 404); no test uses it, A13 of scripts/acceptance.py stays unproven"
+          fi
+          ls -l
+      # The Speckle model store is tested against a real Speckle server.
+      - name: Start a Speckle server
+        run: docker compose -f docker-compose.speckle.yml up -d --wait
+      - name: Full suite with coverage
+        run: |
+          uv run --frozen --no-sync pytest tests -q -p no:cacheprovider -n auto -rs \
+            --cov=app --cov=app/agents --cov=app/monitors --cov-branch \
+            --cov-report=term-missing --cov-report=xml \
+            --junitxml="$RUNNER_TEMP/mep-judge-junit.xml"
+      - name: No test was skipped
+        run: |
+          uv run --frozen --no-sync python - "$RUNNER_TEMP/mep-judge-junit.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+          tests = sum(int(s.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.get("skipped", 0)) for s in suites)
+          print(f"tests={tests} skipped={skipped}")
+          if tests == 0 or skipped:
+              sys.exit("a skipped test is not a passed one")
+          PY
+      - name: Coverage floor on agents and monitors
+        run: uv run --frozen --no-sync python scripts/check_coverage.py --min 85 app/agents app/monitors
+      - name: Mutation probes
+        run: uv run --frozen --no-sync python scripts/mutation_probes.py
+      - name: OpenAPI schema diff
+        run: |
+          uv run --frozen --no-sync python scripts/dump_openapi.py "$RUNNER_TEMP/mep-judge-openapi.json"
+          if ! diff -u openapi.json "$RUNNER_TEMP/mep-judge-openapi.json"; then
+            echo "::error::the mep-judge OpenAPI schema changed. Review the diff, then commit openapi.json."
+            exit 1
+          fi
+          echo "openapi schema unchanged"
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install (locked)
+        run: uv sync --frozen
+      - name: Every locked dependency against the PyPI advisory service
+        run: uv run --frozen --no-sync python scripts/audit.py
+
+  build-images:
+    name: build-images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mepj
+          POSTGRES_PASSWORD: mepj
+          POSTGRES_DB: mepj
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U mepj -d mepj"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DOCKER_BUILDKIT: "1"
+      TF_IMAGE: threadforge:ci
+      MJ_IMAGE: mep-judge:ci
+      TF_CONTAINER: threadforge-ci
+      MJ_CONTAINER: mep-judge-ci
+      TF_PORT: "8000"
+      MJ_PORT: "8001"
+      # The mep-judge container runs on the host network, so it reaches the
+      # service containers on the same localhost ports the tests use.
+      MJ_DATABASE_URL: postgresql+psycopg://mepj:mepj@localhost:5433/mepj
+      MJ_REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ThreadForge image
+        run: docker build -f packages/threadforge/Dockerfile -t "$TF_IMAGE" .
+      - name: Build mep-judge image
+        run: docker build -f packages/bim-manager-agent/Dockerfile --build-arg BUILD_SHA="$GITHUB_SHA" -t "$MJ_IMAGE" .
+      - name: ThreadForge container serves /health and enforces its tokens
+        run: |
+          token="ci-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          docker run -d --name "$TF_CONTAINER" -p "127.0.0.1:${TF_PORT}:8000" \
+            -e TF_DATA=/data -e TF_API_TOKENS="engineer:${token}:write" "$TF_IMAGE"
+          base="http://127.0.0.1:${TF_PORT}"
+          code=000
+          for _ in $(seq 1 45); do
+            code=$(curl -s -o /tmp/tf_health.json -w '%{http_code}' "$base/health" || true)
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::ThreadForge /health never answered 200 (last: $code)"
+            docker logs "$TF_CONTAINER"
+            exit 1
+          fi
+          cat /tmp/tf_health.json; echo
+          unauth=$(curl -sS -o /dev/null -w '%{http_code}' "$base/tools")
+          wrong=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer not-${token}" "$base/tools")
+          auth=$(curl -sS -o /tmp/tf_tools.json -w '%{http_code}' -H "Authorization: Bearer ${token}" "$base/tools")
+          echo "health=200 tools: no-token=$unauth wrong-token=$wrong token=$auth"
+          python3 - <<'PY'
+          import json
+
+          health = json.load(open("/tmp/tf_health.json"))
+          assert health.get("status") == "ok", health
+          tools = json.load(open("/tmp/tf_tools.json"))
+          assert isinstance(tools, list) and tools, f"authenticated /tools listed no tools: {tools!r}"
+          print("threadforge health ok; tools listed:", len(tools))
+          PY
+          test "$unauth" = "401"
+          test "$wrong" = "401"
+          test "$auth" = "200"
+      - name: mep-judge container migrates on boot and serves /health
+        run: |
+          docker run -d --name "$MJ_CONTAINER" --network host \
+            -e PORT="$MJ_PORT" \
+            -e MEPJ_DATABASE_URL="$MJ_DATABASE_URL" \
+            -e MEPJ_REDIS_URL="$MJ_REDIS_URL" \
+            -e MEPJ_BOOTSTRAP_API_KEY="ci-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+            "$MJ_IMAGE"
+          code=000
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /tmp/mj_health.json -w '%{http_code}' "http://127.0.0.1:${MJ_PORT}/health" || true)
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::mep-judge /health never answered 200 (last: $code)"
+            docker logs "$MJ_CONTAINER"
+            exit 1
+          fi
+          cat /tmp/mj_health.json; echo
+          docker logs "$MJ_CONTAINER" 2>&1 | grep -E "alembic|Running upgrade" || {
+            echo "::error::no alembic upgrade in the container log"; exit 1; }
+          python3 - <<'PY'
+          import json
+          import os
+
+          health = json.load(open("/tmp/mj_health.json"))
+          assert health["status"] == "ok", health
+          assert health["database"] == "ok", health
+          assert health["build_sha"] == os.environ["GITHUB_SHA"], health
+          assert health["vendored_kit"]["pinned"] is True, health
+          print("mep-judge health ok:", health["build_sha"])
+          PY
+      - name: Container logs
+        if: failure()
+        run: |
+          docker logs "$TF_CONTAINER" || true
+          docker logs "$MJ_CONTAINER" || true
+      - name: Remove containers
+        if: always()
+        run: docker rm -f "$TF_CONTAINER" "$MJ_CONTAINER" || true

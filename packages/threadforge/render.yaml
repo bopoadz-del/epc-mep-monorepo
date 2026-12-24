@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: threadforge
+    runtime: docker
+    # Paths are relative to the repository root: the image builds from the workspace lock.
+    dockerfilePath: ./packages/threadforge/Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: TF_DATA
+        value: /data
+      - key: TF_API_TOKENS
+        sync: false
+    disk:
+      name: tfdata
+      mountPath: /data
+      sizeGB: 1

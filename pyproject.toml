@@ -1,0 +1,40 @@
+[project]
+name = "epc-mep-monorepo"
+version = "0.1.0"
+description = "Workspace root for ThreadForge, mep-judge and the shared eng-common library."
+requires-python = ">=3.12"
+dependencies = [
+  "threadforge[all]",
+  "mep-judge",
+  "eng-common",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  # ThreadForge's suite runs under `pytest -n auto` in CI (docs/CI.md).
+  "pytest-xdist>=3.6",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "pip-audit>=2.7",
+  # mep-judge's test tooling (pytest-asyncio, pytest-cov, httpx, quickjs, ...).
+  "mep-judge[dev]",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+  "packages/threadforge",
+  "packages/bim-manager-agent",
+  "libs/common",
+]
+
+[tool.uv.sources]
+threadforge = { workspace = true }
+mep-judge = { workspace = true }
+eng-common = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

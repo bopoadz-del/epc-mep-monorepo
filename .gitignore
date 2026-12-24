@@ -1,0 +1,47 @@
+# Orchestration worktrees and state (never committed)
+.orchestration/
+
+# Python build and tool caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local state and secrets
+.env
+*.db
+*.sqlite3
+var/
+.DS_Store
+openapi.generated.json
+.mutation_in_flight
+
+# ThreadForge run output (keep the .gitkeep markers)
+packages/threadforge/output/**
+!packages/threadforge/output/.gitkeep
+!packages/threadforge/output/**/.gitkeep
+packages/threadforge/_sot_pack/
+packages/threadforge/artifacts/ci/*.json
+
+# mep-judge large public fixtures: provenance in tests/fixtures/models/README.md,
+# bytes from scripts/fetch_fixtures.sh
+packages/bim-manager-agent/tests/fixtures/models/*.ifc
+# mep-judge generated trap fixtures: rebuilt by tests/fixtures/build_fixtures.py
+packages/bim-manager-agent/tests/fixtures/generated/
+packages/bim-manager-agent/tests/fixtures/.generated-*/
+# mep-judge run output: evidence is committed, working artefacts are not
+packages/bim-manager-agent/artifacts/mep-judge/mesh_cache/
+packages/bim-manager-agent/artifacts/mep-judge/findings/
+packages/bim-manager-agent/artifacts/mep-judge/review/
+packages/bim-manager-agent/artifacts/mep-judge/streams/

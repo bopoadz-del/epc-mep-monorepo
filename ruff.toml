@@ -1,0 +1,26 @@
+line-length = 120
+target-version = "py312"
+src = [
+  "packages/threadforge/src",
+  "packages/threadforge/tests",
+  "packages/bim-manager-agent",
+  "libs/common/src",
+  "tests",
+]
+extend-exclude = [
+  "packages/bim-manager-agent/vendor",
+  "*/migrations/versions",
+  "*/alembic/versions",
+]
+
+[lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+# B008: FastAPI dependency injection uses calls in argument defaults by design.
+ignore = ["B008"]
+
+[lint.per-file-ignores]
+"packages/threadforge/**" = ["E501", "E741", "F811"]
+"packages/threadforge/tests/**" = ["E402"]
+# UP042: these (str, Enum) members are rendered with str()/format() into artefacts and
+# reports ("JobStage.PIPING"); StrEnum renders the value instead and would change output.
+"packages/threadforge/src/threadforge/models.py" = ["UP042"]
