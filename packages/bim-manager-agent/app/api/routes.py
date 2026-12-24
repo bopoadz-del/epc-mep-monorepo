@@ -56,6 +56,7 @@ from app.models import (
 from app.paths import VENDOR_LOCK
 from app.pipeline import failure_reason, run_pipeline
 from app.worker.queue import enqueue_ingest
+from eng_common.ifc import UnreadableModel
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -192,7 +193,7 @@ def upload_model(
     version_id = mv.id
     try:
         result = run_pipeline(db, mv)
-    except NothingToJudge as exc:
+    except (UnreadableModel, NothingToJudge) as exc:
         # The run worked; the file is what has to change. The version stays, as
         # for every run that ended without a result, and says why.
         raise UnprocessableModel(
@@ -425,6 +426,13 @@ def diff_models(
     previous = _get_model_version(db, previous_id, principal)
     if current.id == previous.id:
         raise BadRequest("a model version cannot be diffed against itself")
+    for version in (current, previous):
+        # A version without a result has no clashes, which would read as every one resolved.
+        if version.status != "reviewed":
+            raise Conflict(
+                f"model version {version.id} is {version.status}, not reviewed, so there is nothing to compare",
+                {"model_version_id": version.id, "status": version.status},
+            )
 
     result = Coordinator(db).diff_against(current, previous)
     db.commit()

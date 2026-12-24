@@ -123,7 +123,7 @@ def _until(condition, seconds: float = 30.0) -> None:
 
 def _child(pid: int, module: str) -> int | None:
     listing = subprocess.run(
-        ["ps", "-eo", "pid=,ppid=,args="], capture_output=True, text=True, check=True
+        ["ps", "-ewwo", "pid=,ppid=,args="], capture_output=True, text=True, check=True
     ).stdout
     for line in listing.splitlines():
         child, parent, args = line.split(None, 2)

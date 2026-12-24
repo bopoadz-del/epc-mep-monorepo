@@ -58,6 +58,9 @@ def test_A1_schependomlaan_through_the_full_pipeline(db, project, settings, stor
     reviewed = [z for z in zones if z.status == "awaiting_review"]
     assert reviewed, "no zone reached awaiting_review"
 
+    # 50 window frames, 4 roof upstands and a partition, all drawn as walls without a body that can be built.
+    assert result.stats["elements_unjudged"]["count"] == 55
+
     proposals = (
         db.query(Proposal)
         .join(Clash, Clash.id == Proposal.clash_id)
@@ -104,6 +107,7 @@ def test_A1_schependomlaan_through_the_full_pipeline(db, project, settings, stor
             ),
             "boundary_owned": result.boundary_owned,
             "rules_never_applied": result.stats["rules_never_applied"],
+            "elements_unjudged": {k: result.stats["elements_unjudged"][k] for k in ("count", "by_type")},
             "top_zone_priorities": [
                 {"zone": z.zone_key, "priority": z.priority, "congestion": z.congestion,
                  "elements": z.element_count, "status": z.status}

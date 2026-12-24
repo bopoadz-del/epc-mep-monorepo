@@ -18,6 +18,7 @@ from __future__ import annotations
 import itertools
 import pickle
 import uuid
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,9 +30,9 @@ from app.blocks import (  # type: ignore[attr-defined]
 )  # app.blocks.__path__ is set at runtime; see app/blocks/__init__.py
 from app.blocks.clearance_rules import Rule
 from eng_common.hashing import file_sha256
-from eng_common.ifc import open_model
+from eng_common.ifc import IncompleteModel, open_model
 
-MESH_CACHE_VERSION = 2
+MESH_CACHE_VERSION = 3
 
 
 class NothingToJudge(ValueError):
@@ -46,7 +47,9 @@ class LoadedModel:
     sha256: str
     elements: list[Any] = field(default_factory=list)
     graph: Any = None
-    skipped_gids: list[str] = field(default_factory=list)
+    #: Elements of the types the kit judges that have no shape to judge; see
+    #: :func:`_without_a_shape`. ``None`` when only part of the model was loaded.
+    unjudged: list[dict[str, str]] | None = field(default_factory=list)
     alias_report: dict = field(default_factory=dict)
 
     @property
@@ -95,7 +98,7 @@ def load_model(
                     sha256=sha,
                     elements=payload["elements"],
                     graph=payload["graph"],
-                    skipped_gids=payload["skipped"],
+                    unjudged=payload["unjudged"],
                 )
                 _alias(restored, aliases_path)
                 return restored
@@ -104,14 +107,16 @@ def load_model(
                 # the model is right there and can simply be meshed again.
                 cached.unlink(missing_ok=True)
 
+    # First, because it refuses a damaged file. The kit's loader would read what
+    # is left of one and say nothing of the rest.
+    raw = open_model(path)
     elements = list(
         ifc_loader.load_elements(path, include_structural=include_structural, limit=limit)
     )
-
-    raw = open_model(path)
     graph = connectivity.build_graph(raw)
+    unjudged = _without_a_shape(raw, elements, include_structural) if limit is None else None
 
-    loaded = LoadedModel(path=path, sha256=sha, elements=elements, graph=graph)
+    loaded = LoadedModel(path=path, sha256=sha, elements=elements, graph=graph, unjudged=unjudged)
 
     if cached is not None:
         cached.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +125,7 @@ def load_model(
         partial = cached.with_name(f".{uuid.uuid4().hex}.partial")
         with partial.open("wb") as fh:
             pickle.dump(
-                {"elements": elements, "graph": graph, "skipped": loaded.skipped_gids},
+                {"elements": elements, "graph": graph, "unjudged": unjudged},
                 fh,
                 protocol=pickle.HIGHEST_PROTOCOL,
             )
@@ -128,6 +133,76 @@ def load_model(
 
     _alias(loaded, aliases_path)
     return loaded
+
+
+def _without_a_shape(raw: Any, elements: list[Any], include_structural: bool) -> list[dict[str, str]]:
+    """The elements the kit's loader looked for and passed over, by entry number.
+
+    It passes over an element it can make no mesh of -- no shape in the file,
+    only lines, or a body the geometry library cannot build -- and leaves saying
+    so to the caller. An element that is only the sum of its parts is not one of
+    them if every part was judged. Two elements that share a GlobalId and a name
+    cannot be told apart, so the count is right and the wrong one may be named.
+    """
+    wanted = [*ifc_loader.MEP_TYPES_IFC4, *ifc_loader.MEP_TYPES_COMMON]
+    if include_structural:
+        wanted += ifc_loader.STRUCTURAL_TYPES
+    products: dict[int, Any] = {}
+    for ifc_type in wanted:
+        try:
+            products.update((p.id(), p) for p in raw.by_type(ifc_type))
+        except RuntimeError:  # the file's schema does not have this type
+            continue
+
+    # Counted, and by name as well: two elements of a real export can share a GlobalId.
+    loaded = Counter((e.global_id, e.name) for e in elements)
+    listed: dict[int, dict[str, str]] = {}
+    judged: set[int] = set()
+    for number, product in sorted(products.items()):
+        gid, name = product.GlobalId or f"id_{number}", product.Name or ""
+        if not (isinstance(gid, str) and isinstance(name, str)):
+            raise IncompleteModel(
+                f"the IFC model is damaged: the entry #{number} has no text where its GlobalId and name belong. "
+                "Export or copy the file again."
+            )
+        if loaded[gid, name]:
+            loaded[gid, name] -= 1
+            judged.add(number)
+        else:
+            listed[number] = {"global_id": gid, "ifc_type": product.is_a(), "name": name}
+    judged |= _judged_through_parts(raw, judged)
+    return [element for number, element in listed.items() if number not in judged]
+
+
+def _judged_through_parts(raw: Any, judged: set[int]) -> set[int]:
+    """The elements that have no body of their own and whose every part is in ``judged`` or is one of these."""
+    parts: dict[int, set[int]] = defaultdict(set)
+    wholes: dict[int, dict[int, Any]] = defaultdict(dict)
+    for part in raw.by_type("IfcElement"):
+        for relation in part.Decomposes:
+            whole = relation.RelatingObject
+            if hasattr(whole, "Decomposes"):  # a damaged relation can name anything, or nothing
+                parts[whole.id()].add(part.id())
+                wholes[part.id()][whole.id()] = whole
+
+    found: set[int] = set()
+    news = list(judged)
+    while news:
+        for number, whole in wholes[news.pop()].items():
+            if number in judged or number in found or _has_a_body(whole):
+                continue
+            if parts[number] <= judged | found:
+                found.add(number)
+                news.append(number)
+    return found
+
+
+def _has_a_body(element: Any) -> bool:
+    shape = getattr(element, "Representation", None)
+    representations = getattr(shape, "Representations", None)
+    return isinstance(representations, tuple) and any(
+        getattr(r, "RepresentationIdentifier", None) == "Body" for r in representations
+    )
 
 
 def _alias(model: LoadedModel, aliases_path: str | Path | None) -> None:

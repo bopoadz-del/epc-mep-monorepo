@@ -56,7 +56,10 @@ are different sentences and only one of them is usually true.
 
 - Propose a move with no cited clause behind the distance. Unsourced findings are
   **flagged**, never dressed up as proposals.
-- Report an element with no geometry as clear. It is `unjudged`.
+- Report an element with no geometry as clear. It is `unjudged`: counted and named in
+  `stats.elements_unjudged`.
+- Read a damaged IFC file in part. It is refused, because what a file has lost reads
+  exactly like what was never there.
 - Parse `.rvt`/`.nwd`/`.nwc`/`.dwg`/`.dgn` (the list in `eng_common.cad_formats`). It returns 422 with the export instruction.
 - Let a language model near a clash verdict, a monitor result, or a merge
   decision. An LLM may read candidate clearance rules out of a specification, and
@@ -177,7 +180,7 @@ rule for that exact pair is used before one for "any system", even a stricter on
 | `GET /zones/{z}/clashes` · `GET /zones/{z}/proposals` | with full monitor evidence |
 | `POST /zones/{z}/review` | `approve` \| `reject` \| `edit` — an edit is re-monitored |
 | `GET /zones/{z}/change_set.json` · `GET /zones/{z}/bcf.zip` | the deliverables |
-| `GET /models/{v}/diff/{prev}` | resolved / regressed / new / persisting |
+| `GET /models/{v}/diff/{prev}` | resolved / regressed / new / persisting; 409 unless both versions are `reviewed` |
 | `GET /events/{topic}` | SSE with heartbeat; the topic is a model version or zone id of the key's own project, or `*` with the bootstrap key |
 | `GET /health` | build sha, database, store backend, kit pin — no key needed |
 
@@ -193,9 +196,18 @@ An upload is stored under a name the server makes, in a directory of its own, so
 two files called `model.ifc` stay two files. The client's name is kept as
 `stats.source_filename` and quoted in BCF issue titles. A file that is not a
 whole IFC model, or a programme that is not a readable `.csv`, is refused with
-422 before anything is recorded. A whole model without one element that has a
-shape to check is refused with 422 too, by the run itself: its version reads
-`failed` with the reason, never `reviewed`, because nothing was judged.
+422 before anything is recorded. Not whole means cut short, or damaged: it
+refers to entries it does not contain, holds one twice, has a text or a comment
+that never closes, zero bytes, a header without the name of its schema, text where
+an entry should begin, or two values that visibly lack a comma between them. The
+run itself refuses, with 422 too, a model the IFC library cannot read, whole or in
+part, and one without a single element that has a shape to check: the version
+reads `failed` with the reason, never `reviewed`. The library reads IFC2X3, IFC4
+and IFC4X3 ADD2.
+
+What a file cannot show is not claimed. An entry nothing else refers to can be
+lost without a trace, a changed figure is still a figure, and an entry can lose a
+bracket, the `#` of a reference or some of its commas and still read as an entry.
 
 Rules speak of systems (`gas_main`, `electrical_lv`, `building`); models speak of
 whatever the author typed. The shipped Dutch and English names are in
@@ -207,6 +219,13 @@ whatever the author typed. The shipped Dutch and English names are in
 
 `stats.rules_never_applied` names every rule that found no such system in the
 model, so a rule that is idle for want of a name is visible.
+
+`stats.elements_unjudged` counts the elements of the types the kit judges that
+have no shape it can judge: none in the file, only lines, or a body the geometry
+library cannot build. `by_type` gives the numbers, `elements` names the first
+100. No clash was looked for on them. An element that is only the sum of its
+parts, such as a roof made of slabs, is judged through them and not counted, if
+every part was judged.
 
 A large model takes minutes. `-F background=true` answers 202 as soon as the
 file is stored and checked:

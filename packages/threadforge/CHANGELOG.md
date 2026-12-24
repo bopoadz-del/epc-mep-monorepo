@@ -28,6 +28,9 @@
   even when `TF_API_TOKENS` is later unset. Anonymous write is only available through the explicit development
   opt-in `TF_ALLOW_ANONYMOUS_WRITE=1`, which logs a startup warning and is ignored once any key exists.
 - Alembic `env.py` keeps existing loggers enabled, so the server's auth-mode warnings are not silenced by migrations.
+- Fix: `load_ifc_obstacles` raises `IncompleteModel` for an IFC file that shows damage between its two ends (the signs
+  are in `eng_common.ifc.require_whole_model`), and `UnreadableModel` for one ifcopenshell refuses. The obstacles a
+  damaged file had lost were missing without a word, and lines could be routed through them.
 - Fix: the HTTP server gives every API key a session of its own and runs every job in another. All callers shared one,
   so loading a plant replaced everybody's, and a tool call after somebody's job wrote its files over that finished job.
   Exports are registered under the session (`artefacts_id` in the answer) instead of under the one id `local`.

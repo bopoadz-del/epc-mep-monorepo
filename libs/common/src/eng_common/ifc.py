@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from typing import Any
 
 Point3 = tuple[float, float, float]
@@ -39,46 +40,192 @@ def _ifcopenshell() -> Any:
     return ifcopenshell
 
 
-class IncompleteModel(ValueError):
-    """The file is not a whole IFC (STEP) file: not one at all, or cut short."""
+class UnreadableModel(ValueError):
+    """The file cannot be read as an IFC model."""
 
 
-#: How much of each end of the file is read to find the marks below. The start
-#: mark is the first token of a STEP file and the end mark its last; the margin
-#: allows for a leading comment or byte-order mark and trailing blank lines.
-_END_WINDOW = 4096
+class IncompleteModel(UnreadableModel):
+    """The file is not a whole IFC (STEP) file: not one at all, cut short, or damaged."""
+
+
+#: How much of the start of the file is read to find its mark, the first token of
+#: a STEP file; the margin allows for a leading comment or byte-order mark.
+_START_WINDOW = 4096
 _STEP_START = re.compile(rb"(?<!END-)ISO-10303-21")
 _STEP_END = b"END-ISO-10303-21"
 
+#: Strings and comments, in one pattern because either may contain the marks of
+#: the other. One that never closes matches up to the end of the file, and the
+#: possessive quantifier never steps back, so no file makes this slow.
+_STRING_OR_COMMENT = re.compile(
+    rb"""'(?:[^'\\]
+          |''                       # an apostrophe
+          |\\P[A-I]\\|\\X[024]\\    # a code page, or the start or end of a run of hexadecimal characters
+          |\\\\                     # a backslash
+          |\\S\\.                   # the next character from the upper half of the page, apostrophe or not
+          |\\)*+(?:'|\Z)
+        |/\*.*?(?:\*/|\Z)""",
+    re.DOTALL | re.VERBOSE,
+)
+#: ``#12=`` and, after an opening bracket or a comma, ``#12``.
+_DEFINED = re.compile(rb"#\s*(\d+)\s*=")
+_REFERRED = re.compile(rb"[(,]\s*#\s*(\d+)")
+_DATA_SECTION = re.compile(rb";\s*DATA\b[^;]*;")
+#: What follows a semicolon in the data section and is neither the next entry nor
+#: the end or start of a section: the entry that stood there has lost its number.
+_STRAY = re.compile(rb";\s*(?!;|#\s*\d+\s*=|ENDSEC\b|DATA\b)\S")
+#: The end of one value and the start of the next without a comma between them.
+#: Three are left out: ``$$``, which a published file has and which is read as two
+#: values, two texts, which read as one with an apostrophe in it, and two figures.
+_NO_COMMA = re.compile(rb"""(?:''|\*|#\d++|\)|\.[A-Za-z_]\w*+\.)\s*+(?=['#$*(.\d"-])|\$\s*+(?=['#*(.\d"-])""")
+#: A ``FILE_SCHEMA`` that does not hold a list of texts. ifcopenshell 0.9.0 ends the process on it.
+_NO_SCHEMA_NAME = re.compile(rb"\bFILE_SCHEMA\s*\((?!\s*\(\s*'')")
+
+
+def _cut_short() -> IncompleteModel:
+    return IncompleteModel(
+        "the IFC model is cut short: its closing END-ISO-10303-21 is missing, "
+        "so elements are missing too. Export or copy the file again."
+    )
+
+
+def _damaged(what: str) -> IncompleteModel:
+    return IncompleteModel(
+        f"the IFC model is damaged: {what}, so elements may be missing too. Export or copy the file again."
+    )
+
+
+def _some(ids: set[int]) -> str:
+    """``#3, #7, #9 and 12 more``."""
+    named = ", ".join(f"#{i}" for i in sorted(ids)[:3])
+    return f"{named} and {len(ids) - 3} more" if len(ids) > 3 else named
+
+
+def _model_text(raw: bytes) -> bytearray:
+    """The file up to its end mark, without its comments and with every string emptied.
+
+    What follows the mark, such as a digital signature, is no part of the model.
+    """
+    text = bytearray()
+    unclosed = ""
+    done = 0
+    # Piece by piece, not in one substitution. An API checks uploads in a thread,
+    # and its other requests are answered between the pieces.
+    for match in _STRING_OR_COMMENT.finditer(raw):
+        start, end = match.span()
+        text += raw[done:start]
+        if raw.startswith(b"'", start):
+            text += b"''"
+            if end - start < 2 or not raw.endswith(b"'", start, end):
+                unclosed = "a text"
+        else:
+            text += b" "
+            if end - start < 4 or not raw.endswith(b"*/", start, end):
+                unclosed = "a comment"
+        done = end
+    text += raw[done:]
+
+    end_mark = text.find(_STEP_END)
+    if end_mark < 0:
+        raise _damaged(f"{unclosed} in it never closes") if unclosed else _cut_short()
+    del text[end_mark:]
+    return text
+
+
+def _whole_entries(path: str | os.PathLike[str]) -> set[int]:
+    """The numbers of the entries (``#12=...``) of a whole file; see :func:`require_whole_model`."""
+    with open(path, "rb") as fh:
+        if _STEP_START.search(fh.read(_START_WINDOW)) is None:
+            raise IncompleteModel("not an IFC model: the file does not begin with ISO-10303-21")
+        fh.seek(0)
+        raw = fh.read()
+    end_mark = raw.rfind(_STEP_END)
+    if end_mark < 0:
+        raise _cut_short()
+    if raw.find(b"\0", 0, end_mark) >= 0:
+        raise _damaged("it holds zero bytes, as a copy that failed leaves them")
+    text = _model_text(raw)
+    del raw
+
+    try:
+        numbers = [int(m[1]) for m in _DEFINED.finditer(text)]
+        referred = {int(m[1]) for m in _REFERRED.finditer(text)}
+    except ValueError as exc:  # more digits than Python turns into a number
+        raise _damaged("the number of an entry in it is thousands of digits long") from exc
+    entries = set(numbers)
+    if len(entries) < len(numbers):
+        twice = {n for n, times in Counter(numbers).items() if times > 1}
+        raise _damaged(f"it holds the entry {_some(twice)} more than once")
+    missing = referred - entries
+    if missing:
+        raise _damaged(f"it refers to {_some(missing)}, which it does not contain")
+    data = _DATA_SECTION.search(text)
+    if _NO_SCHEMA_NAME.search(text, 0, data.start() if data else len(text)):
+        raise _damaged("its header does not name the schema it is written in")
+    if data is not None:
+        if _found(_STRAY, text, data.end() - 1):
+            raise _damaged("an entry in it has lost its number")
+        if _found(_NO_COMMA, text, data.end() - 1):
+            raise _damaged("a comma is missing between two values of an entry")
+    return entries
+
+
+def _found(pattern: re.Pattern[bytes], text: bytearray, start: int) -> bool:
+    """Whether ``pattern``, which ends before the next semicolon, is in ``text`` from the semicolon at ``start``.
+
+    A megabyte at a time, from one semicolon to another, for the reason in :func:`_model_text`.
+    """
+    while start >= 0:
+        end = text.find(b";", start + 1_000_000)
+        if pattern.search(text, start, end + 1 or len(text)):
+            return True
+        start = end
+    return False
+
 
 def require_whole_model(path: str | os.PathLike[str]) -> None:
-    """Raise :class:`IncompleteModel` unless the file starts and ends as a STEP file.
+    """Raise :class:`IncompleteModel` unless the file is a whole STEP file, as far as its text tells.
 
     ISO 10303-21 opens every exchange file with ``ISO-10303-21;`` and closes it
     with ``END-ISO-10303-21;``. A copy or an upload that stopped early lacks the
-    second. ifcopenshell gives no usable error for such a file: some releases end
-    the process with a segmentation fault, the others return the elements that
-    are left and say nothing about the rest. So it is refused before it is opened.
+    second. One that was damaged on the way has both, and refers to entries that
+    are gone, holds one twice, has a text or a comment that never closes, zero
+    bytes, a header without the name of its schema, text where an entry should
+    begin, or two values that visibly lack a comma between them. ifcopenshell
+    often gives no usable error for either: some releases end the process with a
+    segmentation fault, the others return the elements that are left and say
+    nothing about the rest. So the file is refused before it is opened.
+
+    Only the text is read, never the geometry libraries. What the text cannot
+    show is not claimed. An entry that nothing refers to can be gone without a
+    trace, a changed figure is a figure, and an entry can lose a bracket, the
+    ``#`` of a reference or some of its commas and still read as an entry.
     """
-    with open(path, "rb") as fh:
-        if _STEP_START.search(fh.read(_END_WINDOW)) is None:
-            raise IncompleteModel("not an IFC model: the file does not begin with ISO-10303-21")
-        fh.seek(max(0, os.path.getsize(path) - _END_WINDOW))
-        if _STEP_END not in fh.read():
-            raise IncompleteModel(
-                "the IFC model is cut short: its closing END-ISO-10303-21 is missing, "
-                "so elements are missing too. Export or copy the file again."
-            )
+    _whole_entries(path)
 
 
 def open_model(path: str | os.PathLike[str]) -> Any:
     """Open a whole IFC file as an ``ifcopenshell.file``.
 
     A missing path raises ``FileNotFoundError``; a file that is not a whole IFC
-    model raises :class:`IncompleteModel` (see :func:`require_whole_model`).
+    model raises :class:`IncompleteModel` (see :func:`require_whole_model`). So
+    does one with an entry that ifcopenshell passes over, such as one whose type
+    is no type of the file's schema: it does so without an error. A file that
+    ifcopenshell itself refuses raises :class:`UnreadableModel`. It need not be
+    damaged: its schema may be one that ifcopenshell does not know.
     """
-    require_whole_model(path)
-    return _ifcopenshell().open(os.fspath(path))
+    entries = _whole_entries(path)
+    library = _ifcopenshell()
+    try:
+        model = library.open(os.fspath(path))
+    except library.Error as exc:
+        raise UnreadableModel(
+            f"the IFC library cannot read this model: {exc}. Export it again, as IFC2X3, IFC4 or IFC4X3 ADD2."
+        ) from exc
+    lost = entries.difference(model.entity_names())
+    if lost:
+        raise _damaged(f"the entry {_some(lost)} cannot be read")
+    return model
 
 
 def world_geometry_settings() -> Any:
@@ -244,6 +391,7 @@ __all__ = [
     "IfcopenshellMissing",
     "Matrix4",
     "Point3",
+    "UnreadableModel",
     "mesh_world_aabb",
     "open_model",
     "product_world_aabb",

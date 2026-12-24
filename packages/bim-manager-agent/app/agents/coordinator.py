@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ from app.blocks import (  # type: ignore[attr-defined]
 )  # app.blocks.__path__ is set at runtime; see app/blocks/__init__.py
 from app.blocks.identity import clash_id as canonical_clash_id
 from app.config import Settings, get_settings
-from app.kit.engine import NothingToJudge, full_pass, load_model
+from app.kit.engine import LoadedModel, NothingToJudge, full_pass, load_model
 from app.kit.systems import unreachable_rules
 from app.ledger import record, transition
 from app.models import (
@@ -80,6 +81,20 @@ def _withheld_for_scope() -> list[dict[str, str]]:
 # app.blocks mounts the vendored kit via __path__, so the seed table is resolved
 # through that mount rather than through a directory that does not exist on disk.
 KIT_SEED_RULES = VENDOR_DIR / "seed_rules.json"
+
+
+#: How many of the elements that could not be judged ``stats`` lists by name.
+MAX_UNJUDGED_LISTED = 100
+
+
+def _unjudged(model: LoadedModel) -> dict[str, Any]:
+    """The elements no clash could be looked for on, for ``stats``: all counted, the first ones named."""
+    unjudged = model.unjudged or []
+    return {
+        "count": len(unjudged),
+        "by_type": dict(Counter(e["ifc_type"] for e in unjudged)),
+        "elements": unjudged[:MAX_UNJUDGED_LISTED],
+    }
 
 
 class RuleFileMissing(RuntimeError):
@@ -235,6 +250,9 @@ class Coordinator:
                 ", ".join(r["rule_id"] for r in never_applied),
             )
 
+        if model.unjudged:
+            log.warning("%d element(s) have no shape that can be judged and were not judged", len(model.unjudged))
+
         record(
             self.session,
             entity="model_version",
@@ -315,6 +333,7 @@ class Coordinator:
             "rules_withheld_for_scope": _withheld_for_scope(),
             "system_aliases": alias_report,
             "rules_never_applied": never_applied,
+            "elements_unjudged": _unjudged(model),
         }
         transition(
             self.session,
