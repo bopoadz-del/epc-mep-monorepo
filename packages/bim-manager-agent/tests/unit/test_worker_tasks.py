@@ -21,6 +21,7 @@ from app.models import ModelVersion
 from app.worker import tasks
 from app.worker.queue import INGEST_TASK, ingest_job_id
 from tests.conftest import GENERATED
+from tests.unit.test_uploads import NOTHING_TO_JUDGE
 
 UNPARSABLE = b"ISO-10303-21;\nHEADER;garbage;\nDATA;\n#1=foo\nEND-ISO-10303-21;\n"
 
@@ -98,6 +99,20 @@ async def test_a_run_that_fails_ends_failed_with_the_pipelines_own_reason(db, wa
     assert mv.status == "failed"
     assert "Unable to parse IFC SPF header" in mv.stats["failure"]["reason"]
     assert _path(db, version_id) == ["ingesting", "failed"], "one failure, recorded once"
+
+
+async def test_a_model_with_nothing_to_judge_ends_failed_and_not_reviewed(db, waiting, tmp_path):
+    empty = tmp_path / "empty.ifc"
+    empty.write_bytes(NOTHING_TO_JUDGE["no elements"])
+    version_id = waiting(empty)
+
+    with pytest.raises(tasks.IngestJobFailed):
+        await tasks.ingest_and_resolve({"job_try": 1}, version_id)
+
+    mv = _version(db, version_id)
+    assert mv.status == "failed"
+    assert "nothing was judged" in mv.stats["failure"]["reason"]
+    assert _path(db, version_id) == ["ingesting", "failed"]
 
 
 @pytest.mark.parametrize(
