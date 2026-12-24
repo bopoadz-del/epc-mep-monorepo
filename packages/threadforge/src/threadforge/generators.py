@@ -34,6 +34,8 @@ from threadforge.routing import (
 )
 from threadforge.spooling import apply_spooling
 from threadforge.tables import (
+    elbow_radius_m,
+    elbow_tangent_m,
     flange_bolts,
     flange_thickness_m,
     gasket_thickness_m,
@@ -302,10 +304,12 @@ def _unit(vx: float, vy: float, vz: float) -> tuple[float, float, float]:
     return (vx / n, vy / n, vz / n)
 
 
-def _is_bend(prev: tuple[float, float, float], cur: tuple[float, float, float], nxt: tuple[float, float, float]) -> bool:
-    d1 = (abs(cur[0] - prev[0]) > 1e-9, abs(cur[1] - prev[1]) > 1e-9, abs(cur[2] - prev[2]) > 1e-9)
-    d2 = (abs(nxt[0] - cur[0]) > 1e-9, abs(nxt[1] - cur[1]) > 1e-9, abs(nxt[2] - cur[2]) > 1e-9)
-    return d1 != d2
+def _turn_cdeg(into: tuple[float, float, float], out: tuple[float, float, float]) -> int:
+    """The angle a pipe turns by between two directions, in hundredths of a degree as a PCF has it."""
+    cross = math.hypot(
+        into[1] * out[2] - into[2] * out[1], into[2] * out[0] - into[0] * out[2], into[0] * out[1] - into[1] * out[0]
+    )
+    return round(math.degrees(math.atan2(cross, sum(a * b for a, b in zip(into, out, strict=True)))) * 100.0)
 
 
 def _skey_for_tag(graph: TopologyGraph, tag_id: str) -> tuple[str, str]:
@@ -359,8 +363,10 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
     """Emit a structurally valid sequential PCF for a pipeline.
 
     Walks the route; at each bend inserts a long-radius ELBOW whose END-POINTs
-    are the tangent points (R = 1.5·NPS). PIPE segments stop at those tangents
-    so components are contiguous (no pipe/elbow overlap). Fittings from
+    are the tangent points (R = 1.5·NPS) and whose ANGLE is what the route turns
+    by there. PIPE segments stop at those tangents so components are contiguous
+    (no pipe/elbow overlap). Where a leg is too short for such elbows, tighter
+    ones are written, and ATTRIBUTE8 says how many. Fittings from
     component_tags are inserted into the chain at station (explicit or inferred).
 
     Certification / full ISOGEN catalogue remain a WALL — this targets validity.
@@ -388,25 +394,31 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
     # --- build geometric spine as list of dict events ---
     spine: list[dict[str, _Any]] = []
     current = pts[0]
+    tight_elbows = 0
     for i in range(len(pts) - 1):
         a = pts[i]
         b = pts[i + 1]
-        has_bend = i + 1 < len(pts) - 1 and _is_bend(pts[i], pts[i + 1], pts[i + 2])
-        if has_bend:
-            nxt = pts[i + 2]
-            u_in = _unit(b[0] - a[0], b[1] - a[1], b[2] - a[2])
-            u_out = _unit(nxt[0] - b[0], nxt[1] - b[1], nxt[2] - b[2])
+        nxt = pts[i + 2] if i + 1 < len(pts) - 1 else b
+        u_in = _unit(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        u_out = _unit(nxt[0] - b[0], nxt[1] - b[1], nxt[2] - b[2])
+        turn = _turn_cdeg(u_in, u_out)
+        if turn:
             leg_in = math.sqrt(sum((b[j] - a[j]) ** 2 for j in range(3)))
             leg_out = math.sqrt(sum((nxt[j] - b[j]) ** 2 for j in range(3)))
-            r_use = min(R, 0.45 * leg_in, 0.45 * leg_out)
-            if r_use < 1e-6:
+            # From the corner to where the elbow ends, on both legs.
+            long_radius = elbow_tangent_m(R, turn / 100.0)
+            # A leg between two corners is shared by their elbows. One that ends the line is not.
+            room = min(leg_in / (2 if i else 1), leg_out / (2 if i + 2 < len(pts) - 1 else 1))
+            tangent = min(long_radius, room)
+            tight_elbows += tangent < long_radius - 1e-9
+            if tangent < 1e-6:
                 if math.sqrt(sum((b[j] - current[j]) ** 2 for j in range(3))) > 1e-9:
                     spine.append({"kind": "PIPE", "a": current, "b": b})
                 current = b
                 continue
-            tan_in = (b[0] - u_in[0] * r_use, b[1] - u_in[1] * r_use, b[2] - u_in[2] * r_use)
-            tan_out = (b[0] + u_out[0] * r_use, b[1] + u_out[1] * r_use, b[2] + u_out[2] * r_use)
-            if math.sqrt(sum((tan_in[j] - current[j]) ** 2 for j in range(3))) > 1e-9:
+            tan_in = (b[0] - u_in[0] * tangent, b[1] - u_in[1] * tangent, b[2] - u_in[2] * tangent)
+            tan_out = (b[0] + u_out[0] * tangent, b[1] + u_out[1] * tangent, b[2] + u_out[2] * tangent)
+            if _pcf_coord(*tan_in) != _pcf_coord(*current):  # nothing is left of a leg the elbows fill
                 spine.append({"kind": "PIPE", "a": current, "b": tan_in})
             spine.append(
                 {
@@ -415,13 +427,13 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
                     "b": tan_out,
                     "centre": b,
                     "skey": "ELBW",
-                    "angle": 9000,
-                    "r": r_use,
+                    "angle": turn,
+                    "r": elbow_radius_m(tangent, turn / 100.0),
                 }
             )
             current = tan_out
         else:
-            if math.sqrt(sum((b[j] - current[j]) ** 2 for j in range(3))) > 1e-9:
+            if _pcf_coord(*b) != _pcf_coord(*current):
                 spine.append({"kind": "PIPE", "a": current, "b": b})
             current = b
 
@@ -714,6 +726,8 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
         lines.append(f"ATTRIBUTE1               MATERIAL {pipe.material}")
     lines.append(f"ATTRIBUTE2               FROM {pipe.from_tag or 'UNK'}")
     lines.append(f"ATTRIBUTE3               TO {pipe.to_tag or 'UNK'}")
+    if tight_elbows:
+        lines.append(f"ATTRIBUTE8               ELBOWS TIGHTER THAN LONG RADIUS {tight_elbows}")
     if fabricated:
         lines.append("ATTRIBUTE9               GEOMETRY FABRICATED")
     for sp in spool_payload.get("spools") or []:
@@ -735,7 +749,7 @@ def write_pcf_text(graph: TopologyGraph, line_id: str) -> str:
         if kind == "ELBOW":
             lines.append(f"    CENTRE-POINT          {_pcf_coord(*seg['centre'])}")
             lines.append(f"    SKEY                  {seg.get('skey', 'ELBW')}")
-            lines.append(f"    ANGLE                 {seg.get('angle', 9000)}")
+            lines.append(f"    ANGLE                 {seg['angle']}")
         elif kind == "WELD":
             lines.append(f"    SKEY                  {seg.get('skey', 'WW')}")
             if seg.get("weld_id"):
