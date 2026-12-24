@@ -18,6 +18,18 @@ WHOLE = GENERATED / "gravity_trap.ifc"
 UNPARSABLE = b"ISO-10303-21;\nHEADER;garbage;\nDATA;\n#1=foo\nEND-ISO-10303-21;\n"
 
 
+def _spf(data: str) -> bytes:
+    header = "FILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('IFC4'));"
+    return f"ISO-10303-21;\nHEADER;\n{header}\nENDSEC;\nDATA;\n{data}ENDSEC;\nEND-ISO-10303-21;\n".encode()
+
+
+#: Whole IFC files that open and hold nothing a clash can be found on.
+NOTHING_TO_JUDGE = {
+    "no elements": _spf(""),
+    "a wall without a shape": _spf("#1=IFCWALL('0abcdefghijklmnopqrstu',$,'W1',$,$,$,$,$,$);\n"),
+}
+
+
 def _upload(client, project, content: bytes, filename: str = "model.ifc", programme=None, aliases=None, **form):
     files = {"ifc": (filename, content, "application/octet-stream")}
     if aliases is not None:
@@ -243,6 +255,25 @@ def test_a_model_the_kit_cannot_open_ends_failed_with_the_reason(client, db, pro
     last = history(db, "model_version", version_id)[-1]
     assert (last.from_state, last.to_state) == ("ingesting", "failed")
     assert last.payload == {"reason": body["detail"]["reason"]}
+
+
+@pytest.mark.parametrize("content", NOTHING_TO_JUDGE.values(), ids=NOTHING_TO_JUDGE.keys())
+def test_a_model_with_nothing_to_judge_is_refused_and_never_reads_reviewed(client, db, project, content):
+    # Twice: the second run finds the first one's mesh cache.
+    for _ in range(2):
+        response = _upload(client, project, content, filename="site.ifc")
+
+        assert response.status_code == 422, response.text
+        body = response.json()
+        assert body["code"] == "unprocessable_model"
+        assert "nothing was judged" in body["message"] and "Export it again" in body["message"]
+        assert body["detail"]["filename"] == "site.ifc"
+
+        version_id = body["detail"]["model_version_id"]
+        seen = client.get(f"/models/{version_id}").json()
+        assert (seen["status"], seen["element_count"]) == ("failed", 0)
+        assert seen["stats"]["failure"]["reason"] == body["detail"]["reason"]
+        assert client.get(f"/models/{version_id}/zones").json() == []
 
 
 def test_a_run_that_fails_at_its_last_step_leaves_no_half_judged_model(

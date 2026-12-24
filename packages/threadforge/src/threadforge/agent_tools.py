@@ -1,12 +1,18 @@
 """Agent-callable tool functions for ThreadForge.
 
-Each public function is a stable tool surface an agent can call.
-Session state is held in module-level `_Session` for the MVP CLI/demo.
+Each public function is a stable tool surface an agent can call. The loaded plant
+and everything derived from it live in a :class:`Session`. A process that serves
+one user (CLI, demo, MCP stdio server, agent REPL) uses the module's ``SESSION``.
+The HTTP server serves many: it runs every call and every job inside
+:func:`use_session`, so nobody works on, or writes over, somebody else's plant.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -51,31 +57,53 @@ from threadforge.models import (
 from threadforge.schedule_4d import Schedule4D
 
 
-class _Session:
-    def __init__(self) -> None:
+class Session:
+    """One user's loaded plant, its derived state, and the folder its files go to."""
+
+    def __init__(self, output_dir: Path | None = None) -> None:
         self.graph: TopologyGraph | None = None
         self.job: JobPipeline | None = None
         self.cascade: CascadeEngine | None = None
         self.schedule: Schedule4D | None = None
         self.test_packs: list[Any] = []
-        self.output_dir: Path = default_output_dir()
+        self.output_dir: Path = output_dir if output_dir is not None else default_output_dir()
 
 
-SESSION = _Session()
+#: The session of a process that serves a single user.
+SESSION = Session()
+_ACTIVE: ContextVar[Session | None] = ContextVar("threadforge_session", default=None)
+
+
+def current_session() -> Session:
+    """The session given to :func:`use_session`, else the process's own ``SESSION``."""
+    active = _ACTIVE.get()
+    return SESSION if active is None else active
+
+
+@contextmanager
+def use_session(session: Session) -> Iterator[Session]:
+    """Run the tools called in this block, in this thread or task, on ``session``."""
+    token = _ACTIVE.set(session)
+    try:
+        yield session
+    finally:
+        _ACTIVE.reset(token)
 
 
 def _require_graph() -> TopologyGraph:
-    if SESSION.graph is None:
+    session = current_session()
+    if session.graph is None:
         raise RuntimeError("No graph loaded — call ingest_dexpi first")
-    return SESSION.graph
+    return session.graph
 
 
 def _ensure_job() -> JobPipeline:
-    if SESSION.job is None:
-        SESSION.job = JobPipeline(job_id="JOB-001", name="demo-job")
-    if SESSION.cascade is None and SESSION.graph is not None:
-        SESSION.cascade = CascadeEngine(SESSION.graph, SESSION.job)
-    return SESSION.job
+    session = current_session()
+    if session.job is None:
+        session.job = JobPipeline(job_id="JOB-001", name="demo-job")
+    if session.cascade is None and session.graph is not None:
+        session.cascade = CascadeEngine(session.graph, session.job)
+    return session.job
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +112,7 @@ def _ensure_job() -> JobPipeline:
 
 def ingest_dexpi(path: str | Path | None = None) -> dict[str, Any]:
     """Parse Proteus/DEXPI-shaped XML (or default fixture) into the topology graph."""
+    session = current_session()
     if path is None:
         graph = load_fixture()
         source = str(default_fixture_path())
@@ -100,7 +129,7 @@ def ingest_dexpi(path: str | Path | None = None) -> dict[str, Any]:
         else:
             graph = parse_dexpi_xml(path)
             source = str(path)
-    SESSION.graph = graph
+    session.graph = graph
     job = JobPipeline(
         job_id="JOB-001",
         name=graph.metadata.get("plant", "job"),
@@ -111,9 +140,9 @@ def ingest_dexpi(path: str | Path | None = None) -> dict[str, Any]:
     mark_stage_done(job, JobStage.TOPOLOGY, "Tags/lines/from-to built")
     if graph.volumes:
         mark_stage_done(job, JobStage.LAYOUT, "Design volumes loaded")
-    SESSION.job = job
-    SESSION.cascade = CascadeEngine(graph, job)
-    SESSION.schedule = Schedule4D(graph)
+    session.job = job
+    session.cascade = CascadeEngine(graph, job)
+    session.schedule = Schedule4D(graph)
     assess_maturity(graph, job)
     return {
         "ok": True,
@@ -139,9 +168,10 @@ def revise_pid(
     updates: dict[str, Any],
 ) -> dict[str, Any]:
     """Revise a tag or pipeline; records change and marks dirty artefacts."""
+    session = current_session()
     graph = _require_graph()
     job = _ensure_job()
-    assert SESSION.cascade is not None
+    assert session.cascade is not None
 
     if entity_type in ("tag", "equipment", "instrument"):
         revised = graph.revise_tag(entity_id, updates)
@@ -152,26 +182,27 @@ def revise_pid(
     else:
         raise ValueError(f"Unsupported entity_type: {entity_type}")
 
-    event = SESSION.cascade.record_change(entity_type, entity_id, "revise", updates)
+    event = session.cascade.record_change(entity_type, entity_id, "revise", updates)
     return {
         "ok": True,
         "change_id": event.id,
         "entity": payload,
-        "dirty": SESSION.cascade.dirty_summary(),
+        "dirty": session.cascade.dirty_summary(),
         "stages": {s.stage.value: s.status.value for s in job.stages},
     }
 
 
 def cascade_rerun() -> dict[str, Any]:
     """Re-run generators for artefacts dirtied by the last change."""
+    session = current_session()
     graph = _require_graph()
-    if SESSION.cascade is None or SESSION.cascade.last_dirty is None:
+    if session.cascade is None or session.cascade.last_dirty is None:
         return {"ok": True, "message": "Nothing dirty", "regenerated": []}
-    dirty = SESSION.cascade.last_dirty
+    dirty = session.cascade.last_dirty
     result = regenerate_dirty(
-        graph, dirty.artefact_kinds, dirty.affected_wp_ids, output_dir=SESSION.output_dir
+        graph, dirty.artefact_kinds, dirty.affected_wp_ids, output_dir=session.output_dir
     )
-    for art in SESSION.cascade.artefacts.values():
+    for art in session.cascade.artefacts.values():
         if art.id in dirty.artefact_ids or art.kind in dirty.artefact_kinds:
             art.status = "ready" if art.status == "dirty" else art.status
     job = _ensure_job()
@@ -190,9 +221,10 @@ def cascade_rerun() -> dict[str, Any]:
 
 def build_test_packs_tool() -> dict[str, Any]:
     """Build test packs from system boundary tags."""
+    session = current_session()
     graph = _require_graph()
     packs = _gen_build_test_packs(graph)
-    SESSION.test_packs = packs
+    session.test_packs = packs
     return {
         "ok": True,
         "count": len(packs),
@@ -217,20 +249,21 @@ def build_work_packages_tool(wp_type: str = "CWP") -> dict[str, Any]:
 
 def attach_schedule(path: str | Path) -> dict[str, Any]:
     """Import schedule JSON/CSV and attach dates to work packages."""
+    session = current_session()
     graph = _require_graph()
-    if SESSION.schedule is None:
-        SESSION.schedule = Schedule4D(graph)
+    if session.schedule is None:
+        session.schedule = Schedule4D(graph)
     path = Path(path)
     if path.suffix.lower() == ".csv":
-        n = SESSION.schedule.load_csv(path)
+        n = session.schedule.load_csv(path)
     else:
-        n = SESSION.schedule.load_json(path)
-    updated = SESSION.schedule.attach_to_work_packages()
+        n = session.schedule.load_json(path)
+    updated = session.schedule.attach_to_work_packages()
     return {
         "ok": True,
         "activities_loaded": n,
         "wps_updated": updated,
-        "schedule_date": SESSION.schedule.schedule_date.isoformat(),
+        "schedule_date": session.schedule.schedule_date.isoformat(),
     }
 
 
@@ -241,14 +274,15 @@ def look_ahead(
     export_csv: bool = False,
 ) -> dict[str, Any]:
     """List WPs/activities in the look-ahead window (optional discipline filter + CSV)."""
-    if SESSION.schedule is None:
+    session = current_session()
+    if session.schedule is None:
         raise RuntimeError("No schedule — call attach_schedule first")
-    result = SESSION.schedule.look_ahead(
+    result = session.schedule.look_ahead(
         weeks=weeks, from_date=from_date, disciplines=disciplines
     )
     if export_csv:
-        out = SESSION.output_dir / "schedule" / "look_ahead.csv"
-        SESSION.schedule.export_look_ahead_csv(
+        out = session.output_dir / "schedule" / "look_ahead.csv"
+        session.schedule.export_look_ahead_csv(
             out, weeks=weeks, from_date=from_date, disciplines=disciplines
         )
         result["csv_path"] = str(out)
@@ -260,12 +294,13 @@ def co_activity_check(
     export_report: bool = False,
 ) -> dict[str, Any]:
     """Flag work packages that overlap in time and share a design volume."""
-    if SESSION.schedule is None:
+    session = current_session()
+    if session.schedule is None:
         raise RuntimeError("No schedule — call attach_schedule first")
-    result = SESSION.schedule.co_activity_check(disciplines=disciplines)
+    result = session.schedule.co_activity_check(disciplines=disciplines)
     if export_report:
-        out = SESSION.output_dir / "schedule" / "co_activity_report.json"
-        SESSION.schedule.export_co_activity_report(out, disciplines=disciplines)
+        out = session.output_dir / "schedule" / "co_activity_report.json"
+        session.schedule.export_co_activity_report(out, disciplines=disciplines)
         result["report_path"] = str(out)
     return result
 
@@ -288,9 +323,10 @@ def maturity_check(
 
 def export_artefacts(output_dir: str | Path | None = None) -> dict[str, Any]:
     """Write PCF, ISO, GA, routes, quantities under output/."""
+    session = current_session()
     graph = _require_graph()
-    out = Path(output_dir) if output_dir else SESSION.output_dir
-    SESSION.output_dir = out
+    out = Path(output_dir) if output_dir else session.output_dir
+    session.output_dir = out
     return {"ok": True, **export_all_piping_artefacts(graph, out)}
 
 
@@ -299,10 +335,11 @@ def clash_check(clearance: float = 0.025) -> dict[str, Any]:
 
     ``clearance`` (metres) is the soft-clash band beyond touching outer radii.
     """
+    session = current_session()
     if not math.isfinite(clearance) or clearance < 0:
         raise ValueError(f"clearance must be a finite, non-negative distance in metres, got {clearance!r}")
     graph = _require_graph()
-    art = generate_clash_report(graph, output_dir=SESSION.output_dir, clearance=clearance)
+    art = generate_clash_report(graph, output_dir=session.output_dir, clearance=clearance)
     return {"ok": True, **art.model_dump(mode="json"), "clearance": clearance}
 
 
@@ -313,10 +350,11 @@ def dexpi_coverage() -> dict[str, Any]:
 
 def run_pipeline_stage(stage: str, run_all: bool = False) -> dict[str, Any]:
     """Run one (or all) Pid-to-3d pipeline stages."""
+    session = current_session()
     graph = _require_graph()
     job = _ensure_job()
-    assert SESSION.cascade is not None
-    out = SESSION.output_dir
+    assert session.cascade is not None
+    out = session.output_dir
 
     order = list(JobStage)
     if run_all:
@@ -344,14 +382,14 @@ def run_pipeline_stage(stage: str, run_all: bool = False) -> dict[str, Any]:
                 _gen_build_work_packages(graph)
         elif stg == JobStage.PIPING:
             art = write_routes_artefact(graph, out)
-            SESSION.cascade.register_artefact(art)
+            session.cascade.register_artefact(art)
             artefacts.append(art.model_dump(mode="json"))
             art2 = generate_supports_stub(graph, out)
-            SESSION.cascade.register_artefact(art2)
+            session.cascade.register_artefact(art2)
             artefacts.append(art2.model_dump(mode="json"))
             for lid in graph.pipelines:
                 iso = generate_isometric(graph, lid, out)
-                SESSION.cascade.register_artefact(iso)
+                session.cascade.register_artefact(iso)
                 artefacts.append(iso.model_dump(mode="json"))
             st.message = "Piping routes + iso packages generated"
         elif stg == JobStage.OUTPUTS:
@@ -363,11 +401,11 @@ def run_pipeline_stage(stage: str, run_all: bool = False) -> dict[str, Any]:
             ]
             for factory in factories:
                 art = factory()
-                SESSION.cascade.register_artefact(art)
+                session.cascade.register_artefact(art)
                 artefacts.append(art.model_dump(mode="json"))
             for lid in graph.pipelines:
                 pcf = generate_pcf(graph, lid, out)
-                SESSION.cascade.register_artefact(pcf)
+                session.cascade.register_artefact(pcf)
                 artefacts.append(pcf.model_dump(mode="json"))
             st.message = "Output artefacts written (PCF/GA/CSV/QTY)"
 

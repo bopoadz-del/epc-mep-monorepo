@@ -18,6 +18,12 @@
   even when `TF_API_TOKENS` is later unset. Anonymous write is only available through the explicit development
   opt-in `TF_ALLOW_ANONYMOUS_WRITE=1`, which logs a startup warning and is ignored once any key exists.
 - Alembic `env.py` keeps existing loggers enabled, so the server's auth-mode warnings are not silenced by migrations.
+- Fix: the HTTP server gives every API key a session of its own and runs every job in another. All callers shared one,
+  so loading a plant replaced everybody's, and a tool call after somebody's job wrote its files over that finished job.
+  Exports are registered under the session (`artefacts_id` in the answer) instead of under the one id `local`.
+- Security: over HTTP, input files are limited to uploads and bundled fixtures and `output_dir` to the key's own
+  folder; other paths answer 403. The CLI, MCP and Python tools are unchanged.
+- Security: a key with `read` access can no longer upload, create jobs or run a tool that writes files, whatever its role.
 - MCP stdio server answers in MCP result shapes: `tools/call` returns `content` (JSON text) +
   `structuredContent` + `isError`, with invalid arguments and tool exceptions as `isError: true` results
   (unknown tool / malformed params stay `-32602`); `tools/list` input schemas are derived from the tool

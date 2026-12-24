@@ -182,7 +182,9 @@ An upload is stored under a name the server makes, in a directory of its own, so
 two files called `model.ifc` stay two files. The client's name is kept as
 `stats.source_filename` and quoted in BCF issue titles. A file that is not a
 whole IFC model, or a programme that is not a readable `.csv`, is refused with
-422 before anything is recorded.
+422 before anything is recorded. A whole model without one element that has a
+shape to check is refused with 422 too, by the run itself: its version reads
+`failed` with the reason, never `reviewed`, because nothing was judged.
 
 Rules speak of systems (`gas_main`, `electrical_lv`, `building`); models speak of
 whatever the author typed. The shipped Dutch and English names are in

@@ -659,9 +659,7 @@ def A23() -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as td:
         base = Path(td)
         mcp_dir = base / "mcp"
-        http_dir = base / "http"
         mcp_dir.mkdir()
-        http_dir.mkdir()
         agent_tools.SESSION.graph = None
         agent_tools.SESSION.job = None
         agent_tools.SESSION.cascade = None
@@ -688,7 +686,7 @@ def A23() -> tuple[bool, str]:
         try:
             client = TestClient(create_app(), headers={"Authorization": "Bearer a23-token"})
             ingested = client.post("/tools/ingest_dexpi", json={"path": "sample_pid_rich.xml"})
-            exported = client.post("/tools/export_artefacts", json={"output_dir": str(http_dir)})
+            exported = client.post("/tools/export_artefacts", json={"output_dir": "http"})
         finally:
             if prev_tokens is None:
                 os.environ.pop("TF_API_TOKENS", None)
@@ -696,7 +694,7 @@ def A23() -> tuple[bool, str]:
                 os.environ["TF_API_TOKENS"] = prev_tokens
         if ingested.status_code != 200 or exported.status_code != 200:
             return False, f"http ingest={ingested.status_code} export={exported.status_code}"
-        http_hashes = exported.json().get("artefact_hashes") or _dir_hashes(http_dir)
+        http_hashes = exported.json().get("artefact_hashes") or _dir_hashes(Path(exported.json()["output_dir"]))
         http_hashes = {k.replace("\\", "/"): v for k, v in http_hashes.items()}
         mcp_hashes = {k.replace("\\", "/"): v for k, v in mcp_hashes.items()}
         common = set(mcp_hashes) & set(http_hashes)

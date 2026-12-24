@@ -35,7 +35,7 @@ from app.blocks import (  # type: ignore[attr-defined]
 )  # app.blocks.__path__ is set at runtime; see app/blocks/__init__.py
 from app.blocks.identity import clash_id as canonical_clash_id
 from app.config import Settings, get_settings
-from app.kit.engine import full_pass, load_model
+from app.kit.engine import NothingToJudge, full_pass, load_model
 from app.kit.systems import unreachable_rules
 from app.ledger import record, transition
 from app.models import (
@@ -200,6 +200,13 @@ class Coordinator:
         model = load_model(
             model_version.ifc_path, cache_dir=self._cache_dir(), aliases_path=aliases_path
         )
+        if not model.elements:
+            # Without this the run would find no clash and end "reviewed", which
+            # is what a clean building reads.
+            raise NothingToJudge(
+                "the model holds no element with a shape this service can check, so nothing was "
+                "judged. Export it again with its building and MEP elements and their geometry."
+            )
         alias_report = model.alias_report
         never_applied = unreachable_rules(rules, model.elements)
         if never_applied:

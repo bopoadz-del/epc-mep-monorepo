@@ -34,6 +34,10 @@ from eng_common.ifc import open_model
 MESH_CACHE_VERSION = 2
 
 
+class NothingToJudge(ValueError):
+    """The model opened, and holds no element with a shape to check."""
+
+
 @dataclass
 class LoadedModel:
     """One IFC, meshed and indexed. Reused across every zone of a run."""

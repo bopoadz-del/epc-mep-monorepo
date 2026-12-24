@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import ifcopenshell
@@ -421,7 +422,6 @@ def test_a_test_pack_stops_at_a_blind_and_says_so():
 
 
 def test_a_job_runs_on_the_file_it_was_given_or_the_built_in_plant(tmp_path, monkeypatch):
-    from threadforge import agent_tools
     from threadforge.server import _run_job, create_app
 
     monkeypatch.setenv("TF_DATA", str(tmp_path))
@@ -429,7 +429,7 @@ def test_a_job_runs_on_the_file_it_was_given_or_the_built_in_plant(tmp_path, mon
     create_app()  # makes the job registry
     lines = {}
     for job, fixture in (("built-in", None), ("rich", "sample_pid_rich.xml")):
-        agent_tools.SESSION.graph = None
         _run_job(job, str(FIXTURES_DIR / fixture) if fixture else None, None, None)
-        lines[job] = len(agent_tools.SESSION.graph.pipelines)
+        quantities = json.loads((tmp_path / "jobs" / job / "qty" / "quantities.json").read_text(encoding="utf-8"))
+        lines[job] = len(quantities["rows"])
     assert lines == {"built-in": 3, "rich": 4}

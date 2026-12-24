@@ -20,6 +20,7 @@ from app.api.errors import (
     Forbidden,
     IngestFailed,
     NotFound,
+    UnprocessableModel,
 )
 from app.api.schemas import (
     ClashOut,
@@ -39,6 +40,7 @@ from app.api.schemas import (
 from app.api.uploads import StoredUpload, store_upload
 from app.config import get_settings
 from app.db import get_db
+from app.kit.engine import NothingToJudge
 from app.models import (
     CLASH_STATES,
     SOURCE_FILENAME,
@@ -190,6 +192,17 @@ def upload_model(
     version_id = mv.id
     try:
         result = run_pipeline(db, mv)
+    except NothingToJudge as exc:
+        # The run worked; the file is what has to change. The version stays, as
+        # for every run that ended without a result, and says why.
+        raise UnprocessableModel(
+            str(exc),
+            {
+                "filename": upload.source_filename,
+                "model_version_id": version_id,
+                "reason": failure_reason(exc),
+            },
+        ) from exc
     except Exception as exc:
         log.exception("ingest of model version %s failed", version_id)
         reason = failure_reason(exc)
