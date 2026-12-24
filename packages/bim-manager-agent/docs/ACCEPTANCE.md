@@ -12,8 +12,8 @@ the same loader production uses.
 | | |
 |---|---|
 | tests | `uv run pytest tests -q`, all pass; CI fails on a skipped one |
-| mutation probes | `scripts/mutation_probes.py`: **30 killed / 30**, 0 survivors (+1 control) |
-| coverage, `app/agents` + `app/monitors` | **96.3%** statement (floor: 85%) |
+| mutation probes | `scripts/mutation_probes.py`: **43 killed / 43**, 0 survivors (+1 control) |
+| coverage, `app/agents` + `app/monitors` | **96.5%** statement (floor: 85%) |
 | ruff, mypy | clean |
 | placeholders | **0** |
 | vendored kit | pinned at `f4f2bf1bd5bfaf61d06d97965511e9810d2f8205`, 15 files, verified |
@@ -168,8 +168,8 @@ every push. Everything except the Render deploy is proven.
 
 | | |
 |---|---|
-| coverage, agents + monitors | **96.3%** statement (floor: 85%) |
-| mutation probes | **30 / 30 killed**, 0 survivors |
+| coverage, agents + monitors | **96.5%** statement (floor: 85%) |
+| mutation probes | **43 / 43 killed**, 0 survivors |
 | control probe | behaved (suite stayed green on an inert edit) |
 
 The probes are not decoration. The first run had **three survivors** — the retry

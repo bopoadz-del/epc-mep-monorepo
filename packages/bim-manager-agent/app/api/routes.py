@@ -372,14 +372,7 @@ def review_zone(
     from app.review import apply_review
 
     zone = _get_zone(db, zone_id, principal)
-    if zone.status == "merged" and body.decision != "reject":
-        raise Conflict(
-            "zone is already merged; reopen it with a new model version rather than re-approving",
-            {"zone_status": zone.status},
-        )
-    result = apply_review(db, zone, body, actor=principal.name())
-    db.commit()
-    return result
+    return apply_review(db, zone, body, actor=principal.name())
 
 
 @router.get("/zones/{zone_id}/change_set.json", tags=["review"])

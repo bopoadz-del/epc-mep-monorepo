@@ -197,6 +197,7 @@ def test_the_full_upload_and_review_round_trip(client, db, project):
     summary = payload["verification_summary"]
     assert summary["entries"] == len(payload["entries"])
     assert summary["fully_verified"] + summary["conditionally_verified"] == summary["entries"]
+    assert summary["without_an_accepted_move"] == 0
     for entry in payload["entries"]:
         assert entry["verification"] in ("full", "conditional")
 

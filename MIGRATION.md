@@ -80,7 +80,7 @@ mep-judge 168 → 171 (3 new refused-format cases), both `openapi.json` unchange
 - **AABB helpers.** Same tuple layout, different operations: ThreadForge tests
   points/segments in a box (`routing._point_in_aabb`, `segment_aabb_distance`,
   `ifc_in.aabb_penetration_count`); mep-judge measures box-box gap
-  (`ZoneResolver._box_gap`) and overlap depth (`Coordinator._backout_mm`), and the
+  (`ZoneResolver._box_gap`) and overlap depth (`zone_resolver.backout_mm`), and the
   kit tests padded box overlap. No two do the same job.
 - **mm ↔ m conversions.** mep-judge's `/ 1000.0` sites each sit next to the unit
   they convert (move vectors in mm, geometry in m); a `mm_to_m` helper would add an

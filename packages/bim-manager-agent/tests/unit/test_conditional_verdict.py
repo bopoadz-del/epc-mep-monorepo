@@ -356,27 +356,36 @@ def test_unacknowledged_ignores_superseded_proposals(db, project):
 def test_the_change_set_says_which_entries_were_only_conditionally_verified(tmp_path):
     import json
 
-    from app.review_package import CONDITIONAL, enrich_change_set
+    from app.review_package import CONDITIONAL, FULL, NO_LONGER_HOLDS, enrich_change_set
 
     path = tmp_path / "change_set.json"
     path.write_text(
-        json.dumps({"entries": [{"clash_id": "a::b"}, {"clash_id": "c::d"}]}),
+        json.dumps({"entries": [{"clash_id": c} for c in ("a::b", "c::d", "e::f", "g::h")]}),
         encoding="utf-8",
     )
     enrich_change_set(
         path,
-        {"a::b": {"verification": CONDITIONAL, "unprovable_checks": ["integrity.access_preserved"]}},
+        {
+            "a::b": {"verification": CONDITIONAL, "unprovable_checks": ["integrity.access_preserved"]},
+            "c::d": {"verification": FULL, "unprovable_checks": []},
+            "g::h": {"verification": NO_LONGER_HOLDS, "unprovable_checks": [], "objections": ["geometry: too close"]},
+        },
     )
     payload = json.loads(path.read_text(encoding="utf-8"))
 
-    first, second = payload["entries"]
+    first, second, third, fourth = payload["entries"]
     assert first["verification"] == "conditional"
     assert first["unprovable_checks"] == ["integrity.access_preserved"]
     assert "not passes" in first["verification_note"]
     assert second["verification"] == "full"
+    assert third["verification"] == "none" and "No move is accepted" in third["verification_note"]
+    assert fourth["verification"] == "no_longer_holds" and "Do not apply" in fourth["verification_note"]
+    assert [e.get("objections") for e in payload["entries"]] == [None, None, None, ["geometry: too close"]]
     assert payload["verification_summary"] == {
-        "entries": 2,
+        "entries": 4,
         "fully_verified": 1,
         "conditionally_verified": 1,
+        "without_an_accepted_move": 1,
+        "no_longer_holding": 1,
         "note": payload["verification_summary"]["note"],
     }

@@ -1,4 +1,4 @@
-# mep-judge findings (F1-F18)
+# mep-judge findings (F1-F20)
 
 Engineering findings recorded while the service was built. Each one is a fault the code
 now handles; the paragraph under it says what was found and what changed. Run
@@ -74,7 +74,7 @@ resolver as one asked a 2 m³ overlap to be solved by a 2 m move and a thin deep
 one by almost nothing. In practice `required_gap` was 0 and every candidate was
 the 25 mm installation margin.
 
-**Handled:** `Coordinator._backout_mm()` computes the least distance that
+**Handled:** `backout_mm()` computes the least distance that
 separates the two bounding boxes, along the axis of least overlap.
 
 ## F5 — the retry cap was spent on moves that could not work
@@ -340,3 +340,62 @@ meshed. `model_version.stats.elements_unjudged` counts and names the difference
 and the ingest logs it. An element that is only the sum of its parts, such as a
 roof made of slabs, is judged through them and not listed, if every part was
 judged. A wall of blocks is listed: the kit does not look for its blocks.
+
+## F19 — moves that were each safe were not safe together
+**Found:** by an outside grader: two moves in one zone can both be accepted and
+collide. Then by running random small rooms, making every accepted move, and
+judging the building again.
+
+Each move was judged against the model as it was loaded. The next one did not see
+it, so two ducts could be sent to the same free place. Two clashes of one element
+were solved twice: the moves on a branch add up, so a duct raised for one clash
+and again for the other ended in the slab, and one moved to and fro ended where it
+began. In 200 random rooms 18 ended with a new collision, and in 13 a clash that
+read as accepted was still there.
+
+A reviewer's decision did not reach the branches either. A rejected move stayed on
+its branch, an edited one kept its old vector there and in the change set, and the
+monitors of the zones beside it went on judging against both.
+
+**Handled:** the monitors are given the building as it stands: the loaded model
+with every committed move made. The resolver, the arbitration, a rebase and a
+reviewer's edit all judge on that. A clash that is already gone gets a zero move.
+An arbitrated move is committed to the branch of the zone that holds the element,
+which is where the BoundaryMonitor looks for it. A move that is rejected, edited or
+found not to hold is taken back by committing its opposite, and every accepted move
+within reach of the element is judged again, until nothing changes. A clash that was
+escalated in its turn and that a later move cleared is judged once more at the end,
+and gets a zero move too. The change sets concerned are written again. The geometry
+monitor and the access check now look as far as a move can reach, also where that is
+beyond the buffer.
+
+The same 200 rooms now end with no new collision and no accepted clash left
+standing. Nor did one appear in 290 rooms after up to seven random reviews each.
+
+Taking moves back made a review write to the branches, which roll back with nothing.
+Two reviewers of this change showed what that does: a rejection sent twice at once,
+or sent again after it had failed half-way, took a move back twice. So a review holds
+the row of its model version from the start, and its moves are sent to the branches
+at the very end, just before the ledger is committed. If anything fails, they are
+undone and the change sets are put back.
+
+**Still true:** a zone is approved on its own, and its moves may rest on moves of a
+zone beside it that nobody has approved yet. If that zone is rejected afterwards,
+the merged moves that no longer hold are reported, not undone. Their entries in the
+change set say `no_longer_holds`, with the objections.
+
+A model version that an earlier release arbitrated or reviewed can have branches that
+do not match its accepted moves. An edit or a rejection there is refused with 409 and
+the advice to upload the model again.
+
+## F20 — the change set called unsolved clashes fully verified
+**Found:** while testing F19.
+
+`change_set.json` and the BCF comments knew two labels, `conditional` and `full`,
+and everything that was not the first got the second. An escalated clash, for which
+no move passed, left the building with "Every check of all three monitors passed
+against this model", and was counted in `fully_verified`.
+
+**Handled:** a third label, `none`, for a clash without an accepted move, and a
+count of its own, `without_an_accepted_move`. A fourth, `no_longer_holds`, is for the
+case in F19.

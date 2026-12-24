@@ -15,6 +15,7 @@ import json
 import logging
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -24,19 +25,30 @@ from sqlalchemy.orm import Session
 
 from app import review_package
 from app.agents.results import ArbitrationResult, DiffResult, IngestResult, ZoneResult
-from app.agents.zone_resolver import ZoneResolver, as_vector3
+from app.agents.zone_resolver import MOVE_NONE, STAY, ZoneResolver, as_vector3, backout_mm, finding_after_moves
 from app.agents.zoning import ZonePlan, buffer_gids, neighbours_of, plan_zones
 from app.blocks import (  # type: ignore[attr-defined]
     VENDOR_DIR,
     bcf_export,
     clash_triage,
     clearance_rules,
+    geometry_engine,
     model_clone,
     version_diff,
 )  # app.blocks.__path__ is set at runtime; see app/blocks/__init__.py
 from app.blocks.identity import clash_id as canonical_clash_id
 from app.config import Settings, get_settings
-from app.kit.engine import LoadedModel, NothingToJudge, full_pass, load_model
+from app.kit.engine import (
+    LoadedModel,
+    NothingToJudge,
+    Vector3,
+    full_pass,
+    is_move,
+    load_model,
+    max_rule_gap_m,
+    minus,
+    plus,
+)
 from app.kit.systems import unreachable_rules
 from app.ledger import record, transition
 from app.models import (
@@ -54,9 +66,11 @@ from app.monitors import (
     VERDICT_FAIL,
     VERDICT_PASS,
     MonitorContext,
+    MonitorResult,
     run_all,
     unprovable_across,
 )
+from app.monitors.geometry import in_range
 from app.rules.approval import (
     GOVERNS_ACCESS,
     GOVERNS_CLEARANCE,
@@ -65,6 +79,9 @@ from app.rules.approval import (
 )
 
 log = logging.getLogger(__name__)
+
+#: The states of a clash whose accepted move is on a branch.
+MOVED_STATES = ("verified", "verified_conditional", "approved", "merged", "resolved", "regressed")
 
 
 def _unverified_ids() -> set[str]:
@@ -150,6 +167,11 @@ def _existing(rules_path: str | Path) -> str | Path:
     return rules_path
 
 
+def _keep_evidence(proposal: Proposal, results: dict[str, MonitorResult]) -> None:
+    for name, result in results.items():
+        setattr(proposal, f"monitor_{name}", result.as_dict())
+
+
 class Coordinator:
     def __init__(
         self,
@@ -162,6 +184,7 @@ class Coordinator:
         self.settings = settings or get_settings()
         self.monitors = monitors if monitors is not None else ALL_MONITORS
         self._store = store
+        self._moves: dict[str, dict[str, Vector3]] = {}
 
     @property
     def store(self) -> Any:
@@ -489,36 +512,14 @@ class Coordinator:
         return rows, boundary_owned
 
     @staticmethod
-    def _backout_mm(a: Any, b: Any) -> float:
-        """Least distance that separates two overlapping boxes, in millimetres.
-
-        For a hard clash this is the number the move has to beat. The triaged
-        severity cannot serve: for a clash it is derived from penetration
-        *volume*, which is a useful ranking score and not a length. Feeding it to
-        the resolver as a distance would ask a 2 cubic-metre overlap to be
-        solved by a 2 metre move and a thin deep one by almost nothing.
-
-        Taken along the axis of least overlap, because that is the cheapest
-        direction out and the resolver searches every direction anyway.
-        """
-        if a is None or b is None or not a.bbox or not b.bbox:
-            return 0.0
-        overlaps = [
-            min(a.bbox[i + 3], b.bbox[i + 3]) - max(a.bbox[i], b.bbox[i]) for i in range(3)
-        ]
-        if any(o <= 0 for o in overlaps):
-            return 0.0
-        return min(overlaps) * 1000.0
-
-    @classmethod
-    def _required_gap(cls, item: Any, element_a: Any = None, element_b: Any = None) -> float | None:
+    def _required_gap(item: Any, element_a: Any = None, element_b: Any = None) -> float | None:
         """The separation the move has to achieve, in millimetres."""
         if item.kind == "clearance":
             # Severity for a clearance finding is the shortfall: how much more
             # room the rule wanted than it got.
             return float(item.severity_mm or 0.0)
         if item.kind == "hard":
-            return cls._backout_mm(element_a, element_b)
+            return backout_mm(element_a, element_b)
         return None
 
     # -- step 5: dispatch -------------------------------------------------
@@ -564,23 +565,24 @@ class Coordinator:
             ).scalars()
         )
 
-        mv = self.session.get(ModelVersion, zone.model_version_id)
+        mv = self.session.get_one(ModelVersion, zone.model_version_id)
         resolver = ZoneResolver(
             zone_id=zone.id,
             zone_key=zone.zone_key,
-            model=model,
+            model=self.standing(model, mv),
             zone_gids=list(zone.element_gids),
             buffer_gids=buf,
             neighbour_zone_gids=neighbours,
             rules=rules,
-            access_rules=load_access_rules(mv.rules_path if mv else None),
+            access_rules=load_access_rules(mv.rules_path),
             store=self.store,
-            stream=mv.speckle_stream if mv else None,
+            stream=mv.speckle_stream,
             max_attempts=self.settings.max_attempts_per_clash,
             monitors=self.monitors,
         )
         result = resolver.run(clashes)
         zone.branch = result.branch
+        self._moves[mv.id] = dict(resolver.model.moves)
 
         by_clash = {c.id: c for c in clashes}
         for outcome in result.outcomes:
@@ -708,6 +710,99 @@ class Coordinator:
             for z in zones
         ]
 
+    # -- the building as it stands ----------------------------------------
+    def standing(self, model: LoadedModel, mv: ModelVersion) -> LoadedModel:
+        """``model`` with every accepted move of this version made.
+
+        The branches are read once and kept in step with every commit after that:
+        a run, and a review, is the only one to write to them. The BoundaryMonitor
+        still reads its neighbours' branches itself, every time.
+        """
+        if mv.id not in self._moves:
+            moves: dict[str, Vector3] = {}
+            for (_, gid), vector in self._on_the_branches(mv).items():
+                moves[gid] = plus(moves.get(gid, STAY), vector)
+            self._moves[mv.id] = moves
+        moves = self._moves[mv.id]
+        return model.moved(
+            {gid: minus(moves.get(gid, STAY), model.moves.get(gid, STAY)) for gid in {*moves, *model.moves}}
+        )
+
+    def _on_the_branches(self, mv: ModelVersion) -> dict[tuple[str, str], Vector3]:
+        """Where the branches of this version have each element, by zone and GlobalId."""
+        if mv.speckle_stream is None:
+            return {}
+        heads = self.store.heads(mv.speckle_stream, [p.zone_key for p in self._plans_for(mv.id)])
+        return {(key, gid): vector for key, head in heads.items() for gid, vector in head.offsets.items()}
+
+    def out_of_step(self, mv: ModelVersion) -> list[str]:
+        """The elements that are on the branches where the accepted moves do not put them.
+
+        There are none after a run or a review of this version of the service. An
+        earlier one did not take a move back when its clash was rejected, and put
+        a shared one on either zone's branch.
+        """
+        apart = self._on_the_branches(mv)
+        home = {gid: p.zone_key for p in self._plans_for(mv.id) for gid in p.element_gids}
+        for clash in self.session.execute(select(Clash).where(Clash.model_version_id == mv.id)).scalars():
+            proposal = self.accepted_proposal(clash)
+            if proposal is not None:
+                at = (home.get(proposal.element_gid, ""), proposal.element_gid)
+                apart[at] = minus(apart.get(at, STAY), as_vector3(proposal.move_vector))
+        return sorted({gid for (_, gid), vector in apart.items() if is_move(vector)})
+
+    def commit_move(self, mv: ModelVersion, gid: str, vector: Vector3, message: str, meta: dict) -> str | None:
+        """Put a move on the branch of the zone that holds the element.
+
+        That branch and no other: it is where every zone beside it looks for it.
+        """
+        if not is_move(vector):
+            return None
+        zone_key = next(p.zone_key for p in self._plans_for(mv.id) if gid in p.element_gids)
+        commit_id = self.store.commit(mv.speckle_stream, zone_key, gid, vector, message=message, meta=meta)
+        moves = self._moves.get(mv.id)
+        if moves is not None:
+            moves[gid] = plus(moves.get(gid, STAY), vector)
+        return commit_id
+
+    def take_back(self, mv: ModelVersion, clash: Clash, proposal: Proposal, why: str) -> None:
+        """Undo an accepted move. Moves on a branch add up, so its opposite is committed."""
+        x, y, z = as_vector3(proposal.move_vector)
+        self.commit_move(
+            mv, proposal.element_gid, (-x, -y, -z), f"take back {clash.clash_key}",
+            {"clash_key": clash.clash_key, "why": why},
+        )
+
+    def judge_move(
+        self,
+        mv: ModelVersion,
+        plan: ZonePlan,
+        clash: Clash,
+        gid: str,
+        vector: Vector3,
+        model: LoadedModel,
+        rules: list[Any],
+        access_rules: list[Any],
+        buffer_m: float,
+    ) -> tuple[str, dict[str, MonitorResult]]:
+        """All three monitors on one move, from inside one zone. ``model`` is without that move."""
+        buf = buffer_gids(plan, model.as_loaded().by_id, buffer_m)
+        ctx = MonitorContext(
+            model=model,
+            element_gid=gid,
+            vector_mm=vector,
+            zone_key=plan.zone_key,
+            zone_gids=plan.element_gids,
+            buffer_gids=buf,
+            neighbour_zone_gids=neighbours_of(plan, self._plans_for(mv.id), buf),
+            rules=rules,
+            access_rules=access_rules,
+            store=self.store,
+            stream=mv.speckle_stream,
+            partner_gid=clash.partner_of(gid),
+        )
+        return run_all(self.monitors, ctx)
+
     # -- step 6: boundary arbitration ------------------------------------
     def arbitrate(self, clash: Clash, model: Any, rules: list[Any]) -> ArbitrationResult:
         """Decide a proposal whose element is shared between two zones.
@@ -716,6 +811,10 @@ class Coordinator:
         double pass commits. A single pass means one zone is happy and the other
         has not been asked -- which is precisely the failure the zoning
         introduced and this step exists to close.
+
+        A move accepted since the proposal was made may have cleared this clash
+        already. Then the two elements stay where they are, and both zones are
+        asked about that.
         """
         proposal = self._latest_proposal(clash.id)
         if proposal is None:
@@ -734,30 +833,24 @@ class Coordinator:
             return ArbitrationResult(
                 clash.id, False, "the model version this clash belongs to no longer exists"
             )
-        vector = as_vector3(proposal.move_vector)
         access_rules = load_access_rules(mv.rules_path)
+        standing = self.standing(model, mv)
+        now = finding_after_moves(standing, clash.a_gid, clash.b_gid, rules)
+        if now is not None and now[1].kind == geometry_engine.KIND_CLEAR:
+            proposal.element_gid, proposal.move_type, proposal.move_vector = now[0], MOVE_NONE, list(STAY)
+        vector = as_vector3(proposal.move_vector)
         monitors_payload: dict[str, dict] = {}
         zone_verdicts: dict[str, str] = {}
+        results_in: dict[str, dict[str, MonitorResult]] = {}
         unprovable: set[str] = set()
 
         for plan in owning:
-            buf = buffer_gids(plan, model.by_id, self.settings.zone_buffer_m)
-            ctx = MonitorContext(
-                model=model,
-                element_gid=proposal.element_gid,
-                vector_mm=vector,
-                zone_key=plan.zone_key,
-                zone_gids=plan.element_gids,
-                buffer_gids=buf,
-                neighbour_zone_gids=neighbours_of(plan, plans, buf),
-                rules=rules,
-                access_rules=access_rules,
-                store=self.store,
-                stream=mv.speckle_stream if mv else None,
-                partner_gid=clash.partner_of(proposal.element_gid),
+            zone_verdict, results = self.judge_move(
+                mv, plan, clash, proposal.element_gid, vector, standing, rules, access_rules,
+                self.settings.zone_buffer_m,
             )
-            zone_verdict, results = run_all(self.monitors, ctx)
             zone_verdicts[plan.zone_key] = zone_verdict
+            results_in[plan.zone_key] = results
             # Bare "monitor.check", the same shape the resolver records. The
             # per-zone detail goes in the ledger payload instead: a reviewer
             # acknowledges a check, and an acknowledgement that had to name the
@@ -768,6 +861,9 @@ class Coordinator:
             }
 
         zones_checked = [p.zone_key for p in owning]
+        # The proposal carries the evidence of one zone: of one that refused, if any did.
+        refused = [zk for zk, v in zone_verdicts.items() if v == VERDICT_FAIL]
+        _keep_evidence(proposal, results_in[(refused or zones_checked)[0]])
         if any(v == VERDICT_FAIL for v in zone_verdicts.values()):
             objections = [
                 f"{zk}/{name}: {res['reason']}"
@@ -790,14 +886,8 @@ class Coordinator:
                 clash.id, False, "; ".join(objections[:4]), zones_checked, monitors_payload
             )
 
-        commit_zone = owning[0].zone_key
-        commit_id = self.store.commit(
-            mv.speckle_stream,
-            commit_zone,
-            proposal.element_gid,
-            vector,
-            message=f"arbitrated {clash.clash_key}",
-            meta={"arbitrated_across": zones_checked},
+        commit_id = self.commit_move(
+            mv, proposal.element_gid, vector, f"arbitrated {clash.clash_key}", {"arbitrated_across": zones_checked}
         )
         # Both zones accepted. Whether that is a verification or a conditional
         # one depends on whether either zone had a check it could not answer --
@@ -838,28 +928,14 @@ class Coordinator:
         )
         return self.session.execute(stmt).scalars().first()
 
+    def accepted_proposal(self, clash: Clash) -> Proposal | None:
+        """The proposal of this clash whose move is on a branch, if there is one."""
+        if clash.state not in MOVED_STATES:
+            return None  # "proposed" is one zone's word on a shared element: the coordinator has not decided yet
+        latest = self._latest_proposal(clash.id)
+        return latest if latest is not None and latest.verdict in ("verified", "verified_conditional") else None
+
     # -- rebase ------------------------------------------------------------
-    def affected_zones(
-        self, model_version_id: str, changed_zones: list[str], element_gid: str, model: Any
-    ) -> list[Any]:
-        """Zones whose verified work might no longer hold after a commit.
-
-        A zone is affected when the moved element sits inside it or inside its
-        buffer -- that is exactly the set of zones whose monitors looked at that
-        element when they said yes.
-        """
-        plans = self._plans_for(model_version_id)
-        out = []
-        for plan in plans:
-            if plan.zone_key in changed_zones:
-                continue
-            if element_gid in plan.element_gids:
-                out.append(plan)
-                continue
-            if element_gid in buffer_gids(plan, model.by_id, self.settings.zone_buffer_m):
-                out.append(plan)
-        return out
-
     def enqueue_rebase(
         self,
         model_version_id: str,
@@ -870,18 +946,13 @@ class Coordinator:
     ) -> list[str]:
         """A committed boundary move can invalidate verified work next door.
 
-        Every affected zone's verified proposals are re-run through the full
-        monitor set against the neighbourhood as it stands *now*. Only the ones
-        that no longer pass go back to ``proposed``.
-
-        Re-running rather than blanket-demoting matters in both directions. A
-        proposal that still holds should not cost a reviewer a second look, and
-        one that no longer holds must never keep a verdict it earned against a
-        building that has since moved -- that is the most expensive lie this
-        system could tell, because it is the one an engineer would have no
-        reason to check.
+        Every accepted proposal the element could matter to, outside the zones
+        that just agreed to the move, is re-run through the full monitor set
+        against the building as it stands *now*. Only the ones that no longer
+        pass go back to ``proposed``. Returns the zones they are in.
         """
-        if model is None:
+        mv = self.session.get(ModelVersion, model_version_id)
+        if model is None or mv is None:
             record(
                 self.session,
                 entity="model_version",
@@ -894,70 +965,102 @@ class Coordinator:
                 },
             )
             return []
-
-        mv = self.session.get(ModelVersion, model_version_id)
         if rules is None:
-            rules = load_project_rules(mv.rules_path if mv else None)
-        access_rules = load_access_rules(mv.rules_path if mv else None)
-        plans = self._plans_for(model_version_id)
-        rebased: list[str] = []
+            rules = load_project_rules(mv.rules_path)
+        # Where it stood before does not matter: a place that became free breaks nothing.
+        reopened = self.recheck(mv, [(element_gid, None)], model, rules, skip=changed_zones)
+        return list(dict.fromkeys(r["zone_key"] for r in reopened if r["reopened"]))
 
-        for plan in self.affected_zones(model_version_id, changed_zones, element_gid, model):
-            zone = self.session.execute(
-                select(Zone).where(
-                    Zone.model_version_id == model_version_id, Zone.zone_key == plan.zone_key
+    def recheck(
+        self,
+        mv: ModelVersion,
+        changed: list[tuple[str, Any]],
+        model: LoadedModel,
+        rules: list[Any],
+        skip: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        """Judge again every accepted move that an element which has just moved could matter to.
+
+        ``changed`` holds the elements by GlobalId, each with itself at the place
+        it left, if anything could have relied on it having left it.
+
+        Re-running rather than blanket-demoting matters in both directions. A
+        proposal that still holds should not cost a reviewer a second look, and
+        one that no longer holds must never keep a verdict it earned against a
+        building that has since moved -- that is the most expensive lie this
+        system could tell, because it is the one an engineer would have no
+        reason to check.
+
+        A move that no longer holds is taken back, which moves its element, so the
+        moves around that one are judged again too, until nothing changes. A move
+        an engineer has already merged is not taken back, only reported, and
+        reported again when it holds again.
+        """
+        self.session.flush()
+        access_rules = load_access_rules(mv.rules_path)
+        zones = {
+            z.id: z
+            for z in self.session.execute(select(Zone).where(Zone.model_version_id == mv.id)).scalars()
+        }
+        plans = {p.zone_key: p for p in self._plans_for(mv.id)}
+        found: dict[str, dict[str, Any]] = {}
+        pending = [(gid, was, tuple(skip)) for gid, was in changed]
+        while pending:
+            gid, was, skipped = pending.pop(0)
+            clashes = self.session.execute(
+                select(Clash)
+                .where(
+                    Clash.model_version_id == mv.id,
+                    Clash.zone_id.in_(zones),
                 )
-            ).scalars().first()
-            if zone is None:
-                continue
-
-            verified = list(
-                self.session.execute(
-                    select(Clash).where(
-                        Clash.zone_id == zone.id,
-                        # Conditional acceptances are rebased too. They were
-                        # judged against a neighbourhood that has since moved,
-                        # exactly like a full verification, and exempting them
-                        # would make the weaker verdict the safer one to hold.
-                        Clash.state.in_(("verified", "verified_conditional")),
-                    )
-                ).scalars()
-            )
-            if not verified:
-                continue
-
-            buf = buffer_gids(plan, model.by_id, zone.buffer_m)
-            neighbours = neighbours_of(plan, plans, buf)
-            invalidated = 0
-
-            for clash in verified:
-                proposal = self._latest_proposal(clash.id)
-                if proposal is None:
+                .order_by(Clash.resolution_rank, Clash.clash_key)
+            ).scalars()
+            for clash in list(clashes):
+                zone = zones[str(clash.zone_id)]
+                # Conditional acceptances are rebased too. They were judged against
+                # a neighbourhood that has since moved, exactly like a full
+                # verification, and exempting them would make the weaker verdict
+                # the safer one to hold.
+                proposal = self.accepted_proposal(clash)
+                if proposal is None or clash.id in found or zone.zone_key in skipped:
                     continue
-                ctx = MonitorContext(
-                    model=model,
-                    element_gid=proposal.element_gid,
-                    vector_mm=as_vector3(proposal.move_vector),
-                    zone_key=zone.zone_key,
-                    zone_gids=list(zone.element_gids),
-                    buffer_gids=buf,
-                    neighbour_zone_gids=neighbours,
-                    rules=rules,
-                    access_rules=access_rules,
-                    store=self.store,
-                    stream=mv.speckle_stream if mv else None,
-                    partner_gid=clash.partner_of(proposal.element_gid),
+                vector = as_vector3(proposal.move_vector)
+                standing = self.standing(model, mv)
+                without = standing.moved({proposal.element_gid: minus(STAY, vector)})
+                subject = without.element(proposal.element_gid)
+                reach = max_rule_gap_m([*rules, *access_rules]) + sum(v * v for v in vector) ** 0.5 / 1000.0
+                if subject is None or not in_range(subject, [e for e in (was, standing.element(gid)) if e], reach):
+                    continue
+                verdict, results = self.judge_move(
+                    mv, plans[zone.zone_key], clash, proposal.element_gid, vector, without, rules, access_rules,
+                    zone.buffer_m,
                 )
-                rebase_verdict, results = run_all(self.monitors, ctx)
-                if rebase_verdict != VERDICT_FAIL:
+                settled = clash.state not in ("verified", "verified_conditional")
+                held = not review_package.no_longer_holds(proposal)
+                if verdict != VERDICT_FAIL and held:
                     # Still acceptable. A conditional stays conditional; it was
                     # never claiming more than that.
                     continue
-                invalidated += 1
-                proposal.monitor_geometry = results["geometry"].as_dict()
-                proposal.monitor_boundary = results["boundary"].as_dict()
-                proposal.monitor_integrity = results["integrity"].as_dict()
+                objections = [f"{n}: {r.reason}" for n, r in results.items() if r.failed]
+                _keep_evidence(proposal, results)
+                found[clash.id] = {
+                    "zone_id": zone.id, "zone_key": zone.zone_key, "clash_key": clash.clash_key,
+                    "verdict": verdict, "reopened": not settled, "objections": objections,
+                }
+                payload = {
+                    "rebase": True,
+                    "trigger": {"zones": list(skipped), "element": gid},
+                    "objections": objections,
+                }
+                if settled:
+                    record(
+                        self.session, entity="clash", entity_id=clash.id, from_state=clash.state, to_state=clash.state,
+                        actor="coordinator", payload={**payload, "no_longer_holds": verdict == VERDICT_FAIL},
+                    )
+                    continue
                 proposal.verdict = "rejected"
+                self.take_back(mv, clash, proposal, "no longer holds")
+                pending.append((proposal.element_gid, standing.element(proposal.element_gid), ()))
                 transition(
                     self.session,
                     clash,
@@ -965,30 +1068,81 @@ class Coordinator:
                     to_state="proposed",
                     allowed=CLASH_STATES,
                     actor="coordinator",
-                    payload={
-                        "rebase": True,
-                        "trigger": {"zones": changed_zones, "element": element_gid},
-                        "objections": [
-                            f"{n}: {r.reason}" for n, r in results.items() if r.failed
-                        ],
-                    },
+                    payload=payload,
                 )
+                self.session.flush()
 
-            if invalidated:
-                if zone.status != "queued":
-                    transition(
-                        self.session,
-                        zone,
-                        entity="zone",
-                        to_state="queued",
-                        allowed=ZONE_STATES,
-                        actor="coordinator",
-                        payload={"rebase": True, "clashes_reopened": invalidated},
-                    )
-                rebased.append(zone.zone_key)
-
+        reopened = Counter(r["zone_id"] for r in found.values() if r["reopened"])
+        for zone_id, count in reopened.items():
+            if zones[zone_id].status != "queued":
+                transition(
+                    self.session,
+                    zones[zone_id],
+                    entity="zone",
+                    to_state="queued",
+                    allowed=ZONE_STATES,
+                    actor="coordinator",
+                    payload={"rebase": True, "clashes_reopened": count},
+                )
         self.session.flush()
-        return rebased
+        return list(found.values())
+
+    def clear_what_is_gone(self, mv: ModelVersion, model: LoadedModel, rules: list[Any]) -> list[dict[str, Any]]:
+        """Give an escalated clash that an accepted move has cleared since a zero move of its own.
+
+        Clashes are taken one after another, so one that nothing could solve in
+        its turn may be gone by the end. The monitors of every zone that holds
+        one of its elements are asked, as they are about any other move.
+        """
+        self.session.flush()
+        standing = self.standing(model, mv)
+        access_rules = load_access_rules(mv.rules_path)
+        plans = self._plans_for(mv.id)
+        cleared = []
+        for clash, zone in self.session.execute(
+            select(Clash, Zone)
+            .join(Zone, Zone.id == Clash.zone_id)
+            .where(Clash.model_version_id == mv.id, Clash.state == "escalated", Zone.status != "merged")
+            .order_by(Clash.resolution_rank, Clash.clash_key)
+        ).all():
+            now = finding_after_moves(standing, clash.a_gid, clash.b_gid, rules)
+            if now is None or now[1].kind != geometry_engine.KIND_CLEAR:
+                continue
+            judged = [
+                self.judge_move(mv, plan, clash, now[0], STAY, standing, rules, access_rules, zone.buffer_m)
+                for plan in plans
+                if clash.a_gid in plan.element_gids or clash.b_gid in plan.element_gids
+            ]
+            verdicts = {verdict for verdict, _ in judged}
+            if not verdicts or VERDICT_FAIL in verdicts:
+                continue
+            state = "verified" if verdicts == {VERDICT_PASS} else "verified_conditional"
+            unprovable = sorted({check for _, results in judged for check in unprovable_across(results)})
+            tried = self._latest_proposal(clash.id)
+            if tried is not None:
+                tried.superseded = 1
+            stays = Proposal(
+                clash_id=clash.id,
+                element_gid=now[0],
+                move_type=MOVE_NONE,
+                move_vector=list(STAY),
+                rule_ids=[clash.rule_id] if clash.rule_id else [],
+                clause_text=tried.clause_text if tried is not None else None,
+                verdict=state,
+                attempt=(tried.attempt if tried is not None else 0) + 1,
+                unprovable_checks=unprovable,
+            )
+            _keep_evidence(stays, judged[0][1])
+            self.session.add(stays)
+            transition(
+                self.session, clash, entity="clash", to_state=state, allowed=CLASH_STATES, actor="coordinator",
+                payload={"cleared_by_other_moves": True, "unprovable_checks": unprovable},
+            )
+            cleared.append(
+                {"zone_id": zone.id, "clash_key": clash.clash_key, "state": state, "unprovable_checks": unprovable}
+            )
+        self.session.flush()
+        return cleared
 
     # -- step 7: review package -------------------------------------------
     def assemble_review_package(self, zone: Zone, model: Any) -> dict[str, Any]:
@@ -1009,7 +1163,7 @@ class Coordinator:
                 element=p.element_gid,
                 move_type=p.move_type,
                 move_vector_mm=tuple(p.move_vector),
-                status="proposed" if p.verdict == "verified" else p.verdict,
+                status=review_package.status_of(p),
                 attempts=p.attempt,
                 rule_ids=list(p.rule_ids or []),
                 clause_text=p.clause_text,
@@ -1033,6 +1187,7 @@ class Coordinator:
             info = {
                 "verification": review_package.verification_of(latest),
                 "unprovable_checks": list(latest.unprovable_checks or []),
+                "objections": review_package.objections_to(latest),
             }
             verification_by_clash[clash.clash_key] = info
             verification_by_pair[frozenset((clash.a_gid, clash.b_gid))] = info

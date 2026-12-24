@@ -20,6 +20,10 @@ fortieth rejected vector.
 Boundary-owned clashes are never committed here. The element is shared with a
 neighbouring zone, and two resolvers committing to their own branches would each
 be right and the pair of them wrong.
+
+Every clash is judged on the model as the moves accepted before it leave it, not
+as it was loaded. Two moves that are each clear of the drawing can end in the
+same place, and a move already accepted may have cleared the next clash too.
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from app.agents.results import ProposalOutcome, ZoneResult
-from app.blocks import clash_resolver
+from app.blocks import clash_resolver, geometry_engine
 from app.monitors import (
     ALL_MONITORS,
     VERDICT_FAIL,
@@ -37,6 +41,7 @@ from app.monitors import (
     run_all,
     unprovable_across,
 )
+from app.monitors.geometry import judge_against
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +55,12 @@ VERDICT_REJECTED = "rejected"
 VERDICT_ESCALATED = "escalated"
 VERDICT_FLAGGED = "flagged_unsourced"
 
+#: The proposal of a clash that another accepted move has cleared: stay where you are.
+MOVE_NONE = "none"
+STAY = (0.0, 0.0, 0.0)
+
+#: Moves are kept by GlobalId, so neither of these two can be told to move alone.
+SAME_GLOBAL_ID = "the file gives both elements the same GlobalId, so neither can be moved without the other"
 
 Vector3 = tuple[float, float, float]
 
@@ -62,6 +73,40 @@ def as_vector3(values: Sequence[float]) -> Vector3:
 
 def _magnitude(vector: Sequence[float]) -> float:
     return sum(v * v for v in vector) ** 0.5
+
+
+def backout_mm(a: Any, b: Any) -> float:
+    """Least distance that separates two overlapping boxes, in millimetres.
+
+    For a hard clash this is the number the move has to beat. The triaged
+    severity cannot serve: for a clash it is derived from penetration
+    *volume*, which is a useful ranking score and not a length. Feeding it to
+    the resolver as a distance would ask a 2 cubic-metre overlap to be
+    solved by a 2 metre move and a thin deep one by almost nothing.
+
+    Taken along the axis of least overlap, because that is the cheapest
+    direction out and the resolver searches every direction anyway.
+    """
+    if a is None or b is None or not a.bbox or not b.bbox:
+        return 0.0
+    overlaps = [
+        min(a.bbox[i + 3], b.bbox[i + 3]) - max(a.bbox[i], b.bbox[i]) for i in range(3)
+    ]
+    if any(o <= 0 for o in overlaps):
+        return 0.0
+    return min(overlaps) * 1000.0
+
+
+def finding_after_moves(model: Any, a_gid: str, b_gid: str, rules: list[Any]) -> tuple[str, Any] | None:
+    """A pair as it stands now, with the element of it that has moved; ``None`` if neither has."""
+    if a_gid == b_gid:
+        return None
+    moved = next((g for g in (a_gid, b_gid) if g in model.moves), None)
+    a, b = model.element(a_gid), model.element(b_gid)
+    if moved is None or a is None or b is None:
+        return None
+    (finding,) = judge_against(a, [b], rules).values()
+    return moved, finding
 
 
 def _dominant_axis(vector: Sequence[float]) -> int:
@@ -129,6 +174,10 @@ class ZoneResolver:
             base.alternatives = [{"reason": "neither element is present and movable in this zone"}]
             return base
 
+        if clash.a_gid == clash.b_gid:
+            base.alternatives = [{"reason": SAME_GLOBAL_ID}]
+            return base
+
         required_gap = float(getattr(clash, "required_gap_mm", 0.0) or 0.0)
         rule_id = getattr(clash, "rule_id", None)
 
@@ -144,8 +193,21 @@ class ZoneResolver:
         rule = next((r for r in self.rules if r.rule_id == rule_id), None)
         clause = f"{rule.source.doc} {rule.source.clause}" if rule else None
 
+        first: list[tuple[str, Vector3]] = []
+        now = finding_after_moves(self.model, clash.a_gid, clash.b_gid, self.rules)
+        if now is not None:
+            moved_gid, finding = now
+            if finding.kind == geometry_engine.KIND_CLEAR:
+                element = self.model.element(moved_gid)
+                required_gap = 0.0
+                first = [(MOVE_NONE, STAY)]
+            elif finding.kind == geometry_engine.KIND_CLASH:
+                required_gap = backout_mm(self.model.element(clash.a_gid), self.model.element(clash.b_gid))
+            elif finding.kind == geometry_engine.KIND_CLEARANCE:
+                required_gap = (finding.required_clearance_m - finding.distance_m) * 1000.0
+
         partner_gid = clash.b_gid if clash.a_gid == element.global_id else clash.a_gid
-        candidates = self._rank_candidates(
+        candidates = first + self._rank_candidates(
             clash_resolver.candidate_moves(clash, element, required_gap),
             element,
             self.model.element(partner_gid),
@@ -215,7 +277,9 @@ class ZoneResolver:
                     outcome.handed_to_coordinator = True
                     outcome.alternatives = tried
                     return outcome
-                outcome.committed_as = self._commit(element.global_id, vector, clash)
+                if move_type != MOVE_NONE:
+                    outcome.committed_as = self._commit(element.global_id, vector, clash)
+                    self.model = self.model.moved({element.global_id: as_vector3(vector)})
                 outcome.alternatives = tried
                 return outcome
 

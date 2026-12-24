@@ -16,7 +16,7 @@ import pytest
 from app.agents.coordinator import Coordinator, load_project_rules
 from app.kit.engine import load_model
 from app.ledger import history
-from app.models import Clash, Proposal
+from app.models import Clash, Proposal, Zone
 from app.monitors import Monitor, MonitorResult
 from app.monitors.base import FAIL, PASS, Check
 from app.monitors.integrity import IntegrityMonitor
@@ -213,21 +213,28 @@ def test_the_pipeline_arbitrates_this_versions_shared_clashes_and_no_others(
     assert left_over.state == "proposed"
 
 
-def test_a_commit_reopens_every_zone_that_can_see_the_element_except_the_ones_that_agreed(
-    db, settings, store, boundary_clash
+@pytest.mark.parametrize(
+    ("travel", "agreed", "judged_again"),
+    [
+        ((-400.0, 0.0, 0.0), False, True),  # onto the other duct
+        ((-400.0, 0.0, 0.0), True, False),  # its zone has just been asked
+        ((0.0, 0.0, 500_000.0), False, False),  # out of reach of the accepted move
+    ],
+)
+def test_a_commit_has_every_move_judged_again_that_the_element_can_reach(
+    db, settings, store, boundary_clash, travel, agreed, judged_again
 ):
     mv, clash = boundary_clash
     coordinator, model = _model(db, settings, store, mv)
-    plans = {p.zone_key: p for p in coordinator._plans_for(mv.id)}
-    (home,) = [key for key, p in plans.items() if clash.a_gid in p.element_gids]
-    settings.zone_buffer_m = 1000.0  # every zone can see every element
+    coordinator.monitors = [AlwaysPasses(), PassesExceptInOneZone("nowhere"), Integrity()]
+    db.add(Proposal(clash_id=clash.id, element_gid=clash.a_gid, move_vector=[50.0, 0.0, 0.0], verdict="pending"))
+    db.flush()
+    assert coordinator.arbitrate(clash, model, []).committed
+    home = db.get(Zone, clash.zone_id).zone_key
 
-    def affected(changed):
-        return [p.zone_key for p in coordinator.affected_zones(mv.id, changed, clash.a_gid, model)]
-
-    assert affected([]) == list(plans)
-    assert affected([home]) == [key for key in plans if key != home]
-    assert affected(list(plans)) == []
-    settings.zone_buffer_m = 0.0
-    assert home in affected([])
-    assert home not in affected([home])
+    asked = []
+    judge_move = coordinator.judge_move
+    coordinator.judge_move = lambda mv, plan, clash, *a: asked.append(clash.id) or judge_move(mv, plan, clash, *a)
+    coordinator.commit_move(mv, clash.b_gid, travel, "a neighbour moves", {})
+    coordinator.enqueue_rebase(mv.id, [home] if agreed else [], clash.b_gid, model=model, rules=[])
+    assert (clash.id in asked) is judged_again
