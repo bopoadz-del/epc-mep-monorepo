@@ -166,13 +166,22 @@ artefacts and uploads over HTTP. Every route except `GET /health` needs `Authori
   `engineer:<secret>:write,reviewer:<secret>:read,admin:<secret>:admin`. On first start they are stored as salted
   PBKDF2 hashes in the registry (`api_keys`); stored keys stay valid after `TF_API_TOKENS` is unset.
 - Roles: `engineer` and `admin` may call tools, create jobs and upload; `reviewer` may only read (`GET /tools`,
-  `/jobs/...`) and gets 403 on writes.
+  `/jobs/...`) and gets 403 on every tool.
+- Access: only `write` and `admin` write. An `engineer` key with `read` access may load a plant and question it;
+  uploading, creating jobs, revising the plant and every call that writes a file answer 403.
+- **One key, one session:** the plant a key loads, its revisions and its exports belong to that key alone, and every
+  job runs in a session of its own. People who share one key share its plant, so give each person a key.
+  A session lives as long as the server process; after a restart, call `ingest_dexpi` again.
+- **Files:** `path`, `fixture` and `schedule` take the path `POST /upload` answered with, or the name of a bundled
+  fixture; `output_dir` takes a name inside the key's own folder (`$TF_DATA/sessions/...`). Anything else answers 403.
+  `export_artefacts` returns `artefacts_id`; `GET /jobs/{artefacts_id}/artefacts/{kind}` serves those files.
 - **Fail closed:** with no key configured, the server starts but answers 401 on every route except `/health`
   and logs a warning. There is no built-in or default token.
 - Local development only: `TF_ALLOW_ANONYMOUS_WRITE=1` lets requests *without* a token act as `engineer`. It logs a
   loud warning at startup, is ignored as soon as any key is configured, and must never be set on an exposed server.
 
-The CLI, the MCP stdio server and the agent REPL call the Python tools directly and need no token.
+The CLI, the MCP stdio server and the agent REPL call the Python tools directly: they need no token, have one session
+per process, and read and write wherever the user who started them may.
 
 ## Agent tools
 

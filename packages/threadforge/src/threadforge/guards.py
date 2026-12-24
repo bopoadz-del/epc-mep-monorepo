@@ -1,9 +1,13 @@
-"""Upload size, XML-bomb, and rate-limit guards (B34)."""
+"""Upload size, XML-bomb, rate-limit (B34) and file-path guards of the HTTP server."""
 from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
+from collections.abc import Sequence
+from pathlib import Path
 from threading import Lock
+
+from threadforge._paths import FIXTURES_DIR
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB — measured reject above this
 RATE_LIMIT_N = 20
@@ -55,3 +59,65 @@ def rate_limit_hit(key: str, now: float | None = None) -> bool:
 def reset_rate_limits() -> None:
     with _LOCK:
         _HITS.clear()
+
+
+# Where a bare name such as ``sample_pid.xml`` is looked up, in this order.
+_FIXTURE_FOLDERS = (
+    FIXTURES_DIR,
+    FIXTURES_DIR / "public",
+    FIXTURES_DIR / "public" / "dexpi13" / "pids",
+    FIXTURES_DIR / "public" / "dexpi13",
+)
+
+
+def _inside(path: Path, folders: Sequence[Path]) -> bool:
+    return any(path.is_relative_to(folder.resolve()) for folder in folders)
+
+
+def _resolved(path: Path, raw: object) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:  # a loop of links, a NUL byte
+        raise GuardError("bad_path", f"not a usable path: {raw!r}", 422) from exc
+
+
+def _as_path(raw: object) -> Path:
+    if not isinstance(raw, str) or not raw.strip():
+        raise GuardError("bad_path", f"not a usable path: {raw!r}", 422)
+    return Path(raw)
+
+
+def client_input_file(raw: object, uploads: Path) -> Path:
+    """The file a client may have the server read: its upload or a bundled fixture.
+
+    ``raw`` is the path ``POST /upload`` answered with, or the name of a bundled
+    fixture. Links are followed before the check. A path outside those folders is
+    refused whether or not anything is there, so the answer tells nothing about
+    the server's other files.
+    """
+    given = _as_path(raw)
+    allowed = (uploads, FIXTURES_DIR)
+    candidates = [given] if given.is_absolute() else [folder / given for folder in _FIXTURE_FOLDERS]
+    inside = [p for p in (_resolved(c, raw) for c in candidates) if _inside(p, allowed)]
+    if not inside:
+        raise GuardError(
+            "path_not_allowed",
+            "only an uploaded file (the path POST /upload returned) or the name of a bundled fixture can be read",
+            403,
+        )
+    for path in inside:
+        if path.is_file():
+            return path
+    raise GuardError("file_not_found", f"no uploaded file or bundled fixture {raw!r}", 404)
+
+
+def client_output_dir(raw: object, own_folder: Path) -> Path:
+    """The folder a client may have the server write to: its session's own, or one inside it."""
+    path = _resolved(own_folder / _as_path(raw), raw)
+    if not _inside(path, (own_folder,)):
+        raise GuardError(
+            "path_not_allowed",
+            "files are written inside this key's own folder; give output_dir as a name relative to it",
+            403,
+        )
+    return path

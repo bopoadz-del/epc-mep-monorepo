@@ -37,9 +37,7 @@ def test_mcp_http_export_hash_parity(tmp_path, monkeypatch):
     from threadforge.server import create_app
 
     mcp_dir = tmp_path / "mcp"
-    http_dir = tmp_path / "http"
     mcp_dir.mkdir()
-    http_dir.mkdir()
 
     call_tool("ingest_dexpi", {"path": "sample_pid_rich.xml"})
     call_tool("export_artefacts", {"output_dir": str(mcp_dir)})
@@ -54,8 +52,9 @@ def test_mcp_http_export_hash_parity(tmp_path, monkeypatch):
     monkeypatch.delenv("TF_ALLOW_ANONYMOUS_WRITE", raising=False)
     client = TestClient(create_app(), headers={"Authorization": "Bearer eng-token"})
     assert client.post("/tools/ingest_dexpi", json={"path": "sample_pid_rich.xml"}).status_code == 200
-    exported = client.post("/tools/export_artefacts", json={"output_dir": str(http_dir)})
+    exported = client.post("/tools/export_artefacts", json={"output_dir": "http"})
     assert exported.status_code == 200
+    http_dir = Path(exported.json()["output_dir"])
     http_hashes = exported.json().get("artefact_hashes") or _hashes(http_dir)
     common = set(mcp_hashes) & set(http_hashes)
     assert common

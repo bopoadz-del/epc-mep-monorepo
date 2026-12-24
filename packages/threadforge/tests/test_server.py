@@ -94,8 +94,6 @@ def test_duplicate_job_key_is_409(client):
     ],
 )
 def test_a_tool_call_that_cannot_be_read_is_refused_not_run_with_defaults(client, body, status):
-    from threadforge import agent_tools
-
-    agent_tools.SESSION.graph = None
     assert client.post("/tools/ingest_dexpi", content=body).status_code == status
-    assert (agent_tools.SESSION.graph is not None) is (status == 200)
+    loaded = client.post("/tools/query_graph", json={})
+    assert loaded.status_code == (200 if status == 200 else 409), loaded.text

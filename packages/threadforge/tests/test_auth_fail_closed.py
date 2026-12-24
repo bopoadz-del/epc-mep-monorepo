@@ -183,6 +183,7 @@ def test_a_key_writes_only_when_its_access_and_its_role_both_allow_it(env, key, 
     assert client.post("/jobs", json={"kind": "ingest_dexpi", "args": {}}).status_code in expected
     pid = b"<PlantModel/>"
     assert client.post("/upload", files={"file": ("a.xml", pid, "text/xml")}).status_code in expected
-    for tool in ("ingest_dexpi", "build_work_packages", "attach_schedule", "build_test_packs"):
+    # Loading a plant is no write: it stays in the key's own session (test_server_isolation.py).
+    for tool in ("revise_pid", "cascade_rerun", "export_artefacts", "run_pipeline_stage", "clash_check"):
         answer = client.post(f"/tools/{tool}", json={"arguments": {}})
         assert (answer.status_code != 403) is may_write, tool

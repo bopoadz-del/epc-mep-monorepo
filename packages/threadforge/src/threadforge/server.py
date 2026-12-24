@@ -21,6 +21,8 @@ from threadforge._paths import PUBLIC_FIXTURES_DIR, default_openapi_path, defaul
 from threadforge.guards import (
     GuardError,
     check_upload_size,
+    client_input_file,
+    client_output_dir,
     rate_limit_hit,
     reject_xml_bomb,
 )
@@ -229,10 +231,23 @@ def _log_auth_mode() -> None:
         )
 
 
-# Tools that change nothing in the session, on disk or in the registry.
+# Tools a key with read access may call. They load and question a plant in the
+# key's own session: no file is written, and nobody else sees a difference.
 READ_TOOLS = frozenset(
-    {"query_graph", "look_ahead", "co_activity_check", "maturity_check", "dexpi_coverage", "clash_check"}
+    {
+        "ingest_dexpi",
+        "query_graph",
+        "build_test_packs",
+        "build_work_packages",
+        "attach_schedule",
+        "look_ahead",
+        "co_activity_check",
+        "maturity_check",
+        "dexpi_coverage",
+    }
 )
+# Of those, the ones that do write a file when this argument asks for it.
+WRITE_FLAGS = {"look_ahead": "export_csv", "co_activity_check": "export_report"}
 
 
 def may_write(principal: Principal) -> bool:
@@ -244,6 +259,44 @@ def require_write(principal: Principal = Depends(require_auth)) -> Principal:
     if not may_write(principal):
         raise HTTPException(status_code=403, detail="write role required")
     return principal
+
+
+# Tool arguments that name a file or a folder on this server. Whoever adds a tool
+# with another one adds it here (tests/test_server_isolation.py fails until then).
+INPUT_FILE_ARGS = {"ingest_dexpi": "path", "attach_schedule": "path"}
+OUTPUT_DIR_ARGS = {"export_artefacts": "output_dir"}
+
+
+class ClientSession:
+    """What one API key works on: its own plant, and its own folder for the files."""
+
+    def __init__(self) -> None:
+        # Random, not derived from the key: the id becomes a folder name.
+        self.id = f"session-{uuid.uuid4().hex}"
+        self.folder = (data_dir() / "sessions" / self.id).resolve()
+        self.tools = agent_tools.Session(output_dir=self.folder)
+
+
+def _uploads_dir() -> Path:
+    # Absolute even when TF_DATA is not: POST /upload hands these paths out, and
+    # a client gives them back.
+    return (data_dir() / "uploads").resolve()
+
+
+def _client_file(raw: str | None) -> str | None:
+    return None if raw is None else str(client_input_file(raw, _uploads_dir()))
+
+
+def _confine_paths(name: str, args: dict[str, Any], session: ClientSession) -> dict[str, Any]:
+    """``args`` with every path checked and made absolute, so nothing depends on the server's cwd."""
+    confined = dict(args)
+    key = INPUT_FILE_ARGS.get(name)
+    if key is not None and confined.get(key) is not None:
+        confined[key] = client_input_file(confined[key], _uploads_dir())
+    key = OUTPUT_DIR_ARGS.get(name)
+    if key is not None and confined.get(key) is not None:
+        confined[key] = client_output_dir(confined[key], session.folder)
+    return confined
 
 
 class JobCreate(BaseModel):
@@ -260,15 +313,13 @@ def _run_job(job_id: str, fixture: str | None, path: str | None, schedule: str |
     try:
         out = data_dir() / "jobs" / job_id
         out.mkdir(parents=True, exist_ok=True)
-        if path:
-            agent_tools.ingest_dexpi(path=path)
-        elif fixture:
-            agent_tools.ingest_dexpi(path=fixture)
-        else:
-            agent_tools.ingest_dexpi()
-        if schedule:
-            agent_tools.attach_schedule(path=schedule)
-        result = agent_tools.export_artefacts(output_dir=str(out))
+        # A session of its own: a job neither sees nor touches what a caller of
+        # the tools or another job is working on.
+        with agent_tools.use_session(agent_tools.Session(output_dir=out)):
+            agent_tools.ingest_dexpi(path=path or fixture)
+            if schedule:
+                agent_tools.attach_schedule(path=schedule)
+            result = agent_tools.export_artefacts(output_dir=str(out))
         hashes: dict[str, str] = {}
         for p in out.rglob("*"):
             if p.is_file() and p.name != "registry.db":
@@ -287,6 +338,14 @@ def create_app() -> FastAPI:
     init_registry()
     _seed_tokens_if_needed()
     _log_auth_mode()
+    sessions: dict[str, ClientSession] = {}
+
+    def session_of(principal: Principal) -> ClientSession:
+        # Called from the event loop only, so two requests cannot both create one.
+        key = hashlib.sha256(principal.token.encode("utf-8")).hexdigest()
+        if key not in sessions:
+            sessions[key] = ClientSession()
+        return sessions[key]
 
     @app.middleware("http")
     async def upload_and_rate(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -357,9 +416,14 @@ def create_app() -> FastAPI:
         args = raw.get("arguments", raw) if isinstance(raw, dict) else raw
         if not isinstance(args, dict):
             raise HTTPException(status_code=400, detail="tool arguments must be a JSON object")
+        if not may_write(principal) and args.get(WRITE_FLAGS.get(name, "")):
+            raise HTTPException(status_code=403, detail="read-only token")
+        session = session_of(principal)
         fn = agent_tools.TOOL_REGISTRY[name]
         try:
-            result = fn(**args)
+            args = _confine_paths(name, args, session)
+            with agent_tools.use_session(session.tools):
+                result = fn(**args)
         except TypeError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FileNotFoundError as exc:
@@ -370,27 +434,26 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         append_audit(current_db_url(), principal.role, f"tool:{name}", name, {"ok": True})
         if name == "export_artefacts" and isinstance(result, dict):
-            out = Path(
-                args.get("output_dir")
-                or getattr(agent_tools.SESSION, "output_dir", None)
-                or default_output_dir()
-            )
+            out = session.tools.output_dir
             hashes: dict[str, str] = {}
             if out.exists():
                 for fp in out.rglob("*"):
                     if fp.is_file() and fp.name != "registry.db":
-                        digest = register_artefact("local", infer_kind(fp), fp)
+                        digest = register_artefact(session.id, infer_kind(fp), fp)
                         try:
                             hashes[str(fp.relative_to(out))] = digest
                         except ValueError:
                             hashes[str(fp)] = digest
             result = dict(result)
             result.setdefault("artefact_hashes", hashes)
+            # GET /jobs/{artefacts_id}/artefacts/{kind} serves what this key exported.
+            result.setdefault("artefacts_id", session.id)
         return result
 
     @app.post("/jobs", status_code=202)
     def create_job(body: JobCreate, principal: Principal = Depends(require_write)) -> dict[str, str]:
         url = current_db_url()
+        fixture, path, schedule = (_client_file(f) for f in (body.fixture, body.path, body.schedule))
         if body.job_key:
             existing = find_job_by_key(url, body.job_key)
             if existing:
@@ -399,7 +462,7 @@ def create_app() -> FastAPI:
         put_job(url, job_id, "queued", job_key=body.job_key)
         append_job_event(url, job_id, "queued", {})
         append_audit(url, principal.role, "job.create", job_id, {"job_key": body.job_key})
-        _EXECUTOR.submit(_run_job, job_id, body.fixture, body.path, body.schedule)
+        _EXECUTOR.submit(_run_job, job_id, fixture, path, schedule)
         return {"id": job_id, "job_id": job_id, "status": "queued"}
 
     @app.get("/jobs/{job_id}")
@@ -458,7 +521,7 @@ def create_app() -> FastAPI:
             reject_xml_bomb(data)
         except GuardError as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
-        dest = data_dir() / "uploads" / f"{uuid.uuid4().hex}.xml"
+        dest = _uploads_dir() / f"{uuid.uuid4().hex}.xml"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         append_audit(current_db_url(), principal.role, "upload", str(dest), {"n": len(data)})
