@@ -12,8 +12,8 @@ the same loader production uses.
 | | |
 |---|---|
 | tests | `uv run pytest tests -q`, all pass; CI fails on a skipped one |
-| mutation probes | `scripts/mutation_probes.py`: **43 killed / 43**, 0 survivors (+1 control) |
-| coverage, `app/agents` + `app/monitors` | **96.5%** statement (floor: 85%) |
+| mutation probes | `scripts/mutation_probes.py`: **58 killed / 58**, 0 survivors (+1 control) |
+| coverage, `app/agents` + `app/monitors` | **96.9%** statement (floor: 85%) |
 | ruff, mypy | clean |
 | placeholders | **0** |
 | vendored kit | pinned at `f4f2bf1bd5bfaf61d06d97965511e9810d2f8205`, 15 files, verified |
@@ -22,7 +22,7 @@ the same loader production uses.
 
 ## A1 — Schependomlaan through the full pipeline ✅
 
-`schependomlaan_design.ifc`, 47 MB, IFC2X3, public. 129 s end to end.
+`schependomlaan_design.ifc`, 47 MB, IFC2X3, public. 33 s end to end, meshing included.
 
 | | |
 |---|---|
@@ -35,9 +35,11 @@ the same loader production uses.
 | zones created | 11 |
 | zones reaching `awaiting_review` | 8 |
 | proposals verified outright | 0 |
-| **proposals no monitor objected to** (`verified_conditional`) | **3** |
-| clashes sent to a person (`escalated`) | 4: every move tried left the clash standing |
-| checks this model could answer | 80% (`access_preserved` and `still_connected` could not be) |
+| **proposals no monitor objected to** (`verified_conditional`) | **4**: two moves, and two clashes the same moves clear |
+| clashes sent to a person (`escalated`) | 3: every move tried left the clash standing |
+| checks this model could answer | 70% (`access_preserved`, `still_connected` and `clearances_satisfied` could not be) |
+| pieces the accepted moves leave behind, named | 2 for each moved element |
+| the same moves for the whole pipe of 7 pieces | one refused, it runs into the building; one clear of its wall with nothing left behind |
 | boundary-owned clashes | 7 |
 
 The queue was worked in priority order, congestion first:
@@ -168,8 +170,8 @@ every push. Everything except the Render deploy is proven.
 
 | | |
 |---|---|
-| coverage, agents + monitors | **96.5%** statement (floor: 85%) |
-| mutation probes | **43 / 43 killed**, 0 survivors |
+| coverage, agents + monitors | **96.9%** statement (floor: 85%) |
+| mutation probes | **58 / 58 killed**, 0 survivors |
 | control probe | behaved (suite stayed green on an inert edit) |
 
 The probes are not decoration. The first run had **three survivors** — the retry

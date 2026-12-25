@@ -14,21 +14,21 @@ is building any more.
 """
 from __future__ import annotations
 
+from typing import Any
+
 from app.kit.engine import is_move, minus, translated
 from app.monitors.base import FAIL, PASS, UNPROVABLE, Check, Monitor, MonitorContext, MonitorResult
-from app.monitors.geometry import compare, in_range, judge_against, reach_m
+from app.monitors.geometry import compare, in_range, judge_against, moved_together, reach_m
 
 
 class BoundaryMonitor(Monitor):
     name = "boundary"
 
     def run(self, ctx: MonitorContext) -> MonitorResult:
-        element = ctx.element()
-        if element is None:
-            return MonitorResult.from_checks(
-                self.name,
-                [Check("element_present", FAIL, f"{ctx.element_gid} is not in the loaded model")],
-            )
+        missing = ctx.missing()
+        if missing:
+            return MonitorResult.from_checks(self.name, missing)
+        along = set(ctx.moving_gids())
 
         neighbour_keys = sorted(ctx.neighbour_zone_gids)
         if not neighbour_keys:
@@ -58,7 +58,7 @@ class BoundaryMonitor(Monitor):
         for zone_key in neighbour_keys:
             head = heads.get(zone_key)
             for gid in ctx.neighbour_zone_gids[zone_key]:
-                if gid == ctx.element_gid:
+                if gid in along:
                     continue
                 el = ctx.model.element(gid)
                 if el is None:
@@ -87,10 +87,14 @@ class BoundaryMonitor(Monitor):
                 {"commits": {k: h.commit_count for k, h in heads.items()}},
             )
 
-        neighbours = in_range(element, neighbours, reach_m(ctx))
-        before = judge_against(element, neighbours, ctx.rules)
-        moved = translated(element, ctx.vector_mm)
-        after = judge_against(moved, neighbours, ctx.rules)
+        before: dict[str, Any] = {}
+        after: dict[str, Any] = {}
+        met: set[str] = set()
+        for element in ctx.moving():
+            near = in_range(element, neighbours, reach_m(ctx, element))
+            met.update(n.global_id for n in near)
+            before |= judge_against(element, near, ctx.rules)
+            after |= judge_against(translated(element, ctx.vector_mm), near, ctx.rules)
         introduced, worsened = compare(before, after)
 
         checks = [
@@ -102,7 +106,7 @@ class BoundaryMonitor(Monitor):
                     f"move creates {len(introduced)} finding(s) in neighbouring zones "
                     f"{', '.join(neighbour_keys[:4])}"
                     if introduced
-                    else f"no new finding against {len(neighbours)} neighbouring element(s)"
+                    else f"no new finding against {len(met)} neighbouring element(s)"
                 ),
                 {"introduced": introduced[:10]},
             ),
@@ -123,8 +127,9 @@ class BoundaryMonitor(Monitor):
             checks,
             {
                 "neighbour_zones": neighbour_keys,
-                "neighbour_elements": len(neighbours),
+                "neighbour_elements": len(met),
                 "neighbour_elements_displaced": displaced,
                 "head_source": head_source,
+                **moved_together(ctx),
             },
         )

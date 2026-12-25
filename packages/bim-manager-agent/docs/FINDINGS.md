@@ -1,4 +1,4 @@
-# mep-judge findings (F1-F20)
+# mep-judge findings (F1-F21)
 
 Engineering findings recorded while the service was built. Each one is a fault the code
 now handles; the paragraph under it says what was found and what changed. Run
@@ -399,3 +399,45 @@ against this model", and was counted in `fully_verified`.
 **Handled:** a third label, `none`, for a clash without an accepted move, and a
 count of its own, `without_an_accepted_move`. A fourth, `no_longer_holds`, is for the
 case in F19.
+
+## F21 — a drain was taken apart, and the verdict did not say so
+**Found:** by looking at what the accepted moves do to the one real building. Two
+clashes there were "solved" by sliding a piece 86 mm wide and 498 mm long 315 mm
+sideways, out of the middle of a rainwater pipe of seven pieces.
+
+Three things let it through:
+
+- A move was of one element. Whatever is joined to it stayed where it was, and a run
+  of joined pieces could not be judged as one. In a model with ports nearly every
+  move was refused for that reason, and in one without ports none was.
+- Without ports the check answered `unprovable`, which is right, and named nothing,
+  so the engineer who had to acknowledge it was not told that a drain was coming apart.
+- `clearances_satisfied` read "all 5 sourced rule(s) satisfied against 313 element(s)"
+  in a building where not one of the five governs anything (F1). That was reported at
+  ingest, and each proposal still said the opposite. The same five rules made every
+  move be compared with everything within five metres, because one of them, for a gas
+  main that is not there, asks for that much.
+
+**Handled:**
+- A move can be of a run: `MonitorContext.with_gids` are the elements that go along,
+  and all three monitors judge all of them. A recorded joint at the end of what moves
+  is broken, and fails. A drain anywhere in it keeps its height. `app/kit/joints.py`
+  finds the run of an element.
+- Without a recorded joint, the pieces of the same system that meet the moved one in
+  the file, and that it is moved away from, are named in the check and stay
+  `unprovable`. Two pieces meet if they overlap or lie within the 1 mm that a joint
+  may bear, a figure this monitor already used. In the real building 46 of the 47 pairs
+  of services within 50 mm of each other do.
+- `clearances_satisfied` and `access_preserved` are `unprovable` when no loaded rule
+  governs the element against anything in the model, and the search goes as far as the
+  rules that do.
+
+On the real building every clash ended as it did before, with the same move. The
+pieces left behind are named on all of them. Both moves take a piece out of a pipe of
+seven. Moved whole, one pipe runs into the building and is refused. The other gets clear
+of the wall it is in with every piece kept. The run takes 10 s instead of 241 s, without
+the meshing.
+
+**Still true:** the resolver proposes moves of one element, and a stored proposal holds
+one. A run is judged when a caller asks for it. Pieces of different systems that meet
+are never taken for a joint, so a pipe that meets a pump of another system is not named.
