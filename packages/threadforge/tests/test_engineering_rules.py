@@ -580,7 +580,9 @@ def test_only_metal_to_metal_joints_are_welded():
 @pytest.mark.parametrize(("angle", "degrees"), [(None, 90), (9000, 90), (4500, 45), (3000, 30)])
 def test_an_elbow_is_as_long_as_its_arc(angle, degrees):
     elbow = {"kind": "ELBOW", "a": (0, 0, 0), "b": (1, 1, 0), "centre": (0.3, 0, 0), "angle": angle}
-    assert segment_length_m(elbow) == pytest.approx(math.radians(degrees) * 0.3)
+    # The centre point is the corner of the centrelines: radius * tan(half the turn) from the end.
+    radius = 0.3 / math.tan(math.radians(degrees) / 2)
+    assert segment_length_m(elbow) == pytest.approx(math.radians(degrees) * radius)
     assert segment_length_m({**elbow, "r": 0.5}) == pytest.approx(math.radians(degrees) * 0.5)
 
 

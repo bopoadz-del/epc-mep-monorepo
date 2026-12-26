@@ -9,7 +9,7 @@ from itertools import pairwise
 import pytest
 
 from tests.crafted import three_service_rack_graph
-from threadforge.clash import capsule_aabb
+from threadforge.clash import capsule_aabb, clash_check
 from threadforge.graph import TopologyGraph
 from threadforge.models import Equipment, Nozzle, Pipeline
 from threadforge.routing import (
@@ -18,6 +18,7 @@ from threadforge.routing import (
     route_astar,
     route_pipeline_astar,
     segment_aabb_distance,
+    segment_distance,
 )
 
 
@@ -218,3 +219,81 @@ def test_priority_does_not_depend_on_the_order_lines_were_read():
     for order in itertools.permutations(specs):
         art = generate_routes_astar(_graph(*order))
         assert [r["line_id"] for r in art.payload["routes"]] == ["BIG", "MID", "DRN"]
+
+
+# --- nozzles that are not on the grid ---------------------------------------
+
+
+def _slants(route) -> list:
+    """The legs that run along more than one axis."""
+    points = [(p["x"], p["y"], p["z"]) for p in route["points"]]
+    return [(a, b) for a, b in pairwise(points) if sum(abs(q - p) > 1e-9 for p, q in zip(a, b, strict=True)) != 1]
+
+
+@pytest.mark.parametrize("service", ["PROCESS", "DRAIN"])
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ((0.3, 0.2, 5.1), (6.2, 4.1, 5.0)),  # both off the grid on every axis
+        ((0.0, 0.0, 5.2), (9.0, 0.0, 5.0)),  # one grid line is nearest to both heights
+        ((0.0, 0.0, 5.0), (9.0, 0.0, 5.2)),
+        ((0.25, 0.75, 5.24), (0.74, 0.26, 4.76)),  # one cell apart
+        ((-0.3, -6.2, 5.1), (-7.1, 3.33, 3.3)),
+        ((4.0, 1.0, 5.0), (4.1, 1.0, 5.0)),  # nothing but a short step
+    ],
+)
+def test_a_route_leaves_and_reaches_a_nozzle_squarely_wherever_it_sits(service, start, end):
+    g = _graph(("L", service, '6"', start, end))
+    route = route_pipeline_astar(g, g.pipelines["L"])
+    points = [(p["x"], p["y"], p["z"]) for p in route["points"]]
+    assert route["accuracy"] == "astar"
+    assert (points[0], points[-1]) == (start, end)
+    assert _slants(route) == []
+    # Nothing in the way, so no leg goes back on another.
+    assert route["length_m"] == pytest.approx(sum(abs(a - b) for a, b in zip(start, end, strict=True)), abs=1e-3)
+    assert route["bends"] == len(points) - 2
+
+
+def test_ends_a_few_millimetres_out_of_line_are_joined_without_a_step():
+    points = route_astar((0.0, 0.0, 5.0), (9.0, 0.003, 5.0))["points"]
+    assert points == [(0.0, 0.0, 5.0), (9.0, 0.003, 5.0)]
+    (corner,) = route_astar((0.0, 0.0, 5.0), (9.0, 4.0, 5.002))["points"][1:-1]
+    assert corner[2] == 5.0
+    assert len(route_astar((0.0, 0.0, 5.0), (9.0, 0.004, 5.0))["points"]) > 2
+
+
+def test_an_off_grid_line_is_kept_clear_of_equipment_where_it_really_runs():
+    # The nearest grid line, y = 0, is clear of the box. The nozzles' own line is not.
+    box = (4.0, 0.2, 4.0, 5.0, 1.0, 6.0)
+    route = route_astar((0.0, 0.24, 5.0), (9.0, 0.24, 5.0), obstacles={"aabbs": [box]}, clearance=0.05)
+    assert route["accuracy"] == "astar" and len(route["points"]) > 2
+    assert min(segment_aabb_distance(a, b, box)[0] for a, b in pairwise(route["points"])) >= 0.05
+
+
+@pytest.mark.parametrize(
+    ("bore", "height", "other"),
+    [
+        ('8"', 5.0, '4"'),  # the line on x = 0.63 lies between the two next to it, and is on neither
+        ('8"', 5.2, '8"'),  # as near, and not at the same height: the pipes touch, their centrelines do not
+        ('12"', 5.25, '12"'),
+    ],
+)
+def test_an_off_grid_line_does_not_run_through_a_pipe_between_two_grid_lines(bore, height, other):
+    g = _graph(
+        ("A", "PROCESS", bore, (0.63, -10.0, height), (0.63, 10.0, height)),
+        ("B", "PROCESS", other, (5.0, 0.0, 5.0), (0.26, 3.0, 5.0)),
+    )
+    generate_routes_astar(g)
+    assert [r["accuracy"] for r in g.routes.values()] == ["astar", "astar"]
+    assert clash_check(g)["hard_count"] == 0
+
+
+def test_a_large_branch_can_leave_the_large_header_it_starts_on():
+    header = {"a": (0.0, 0.0, 5.0), "b": (20.0, 0.0, 5.0), "radius": 0.33}
+    obstacles = {"aabbs": [], "capsules": [header], "volumes": []}
+    route = route_astar((10.0, 0.0, 5.0), (10.0, 6.0, 5.0), obstacles=obstacles, clearance=0.25)
+    assert (route["accuracy"], route["points"]) == ("astar", [(10.0, 0.0, 5.0), (10.0, 6.0, 5.0)])
+    # The same the other way round, and nowhere else: past the tee it keeps its distance.
+    assert route_astar((10.0, 6.0, 5.0), (10.0, 0.0, 5.0), obstacles=obstacles, clearance=0.25)["accuracy"] == "astar"
+    past = route_astar((-2.0, 0.6, 5.0), (22.0, 0.55, 5.0), obstacles=obstacles, clearance=0.25)["points"]
+    assert min(segment_distance(a, b, header["a"], header["b"])[0] for a, b in pairwise(past)) >= 0.55

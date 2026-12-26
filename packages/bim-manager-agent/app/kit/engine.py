@@ -19,7 +19,7 @@ import itertools
 import pickle
 import uuid
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,11 @@ from eng_common.hashing import file_sha256
 from eng_common.ifc import IncompleteModel, open_model
 
 MESH_CACHE_VERSION = 3
+
+Vector3 = tuple[float, float, float]
+
+#: Shorter than this, in millimetres, a displacement is the rounding of a move taken back.
+NO_MOVE_MM = 1e-6
 
 
 class NothingToJudge(ValueError):
@@ -51,6 +56,36 @@ class LoadedModel:
     #: :func:`_without_a_shape`. ``None`` when only part of the model was loaded.
     unjudged: list[dict[str, str]] | None = field(default_factory=list)
     alias_report: dict = field(default_factory=dict)
+    #: How far each element stands from where the file has it, in mm by GlobalId.
+    moves: dict[str, Vector3] = field(default_factory=dict)
+    _as_loaded: list[Any] | None = field(default=None, repr=False)
+
+    def moved(self, offsets: dict[str, Vector3]) -> LoadedModel:
+        """This model with ``offsets`` (mm by GlobalId) added to where its elements stand.
+
+        A copy: the loaded one is shared. Every position is measured from the file,
+        so an element whose moves add up to nothing is exactly where it was.
+        """
+        changed = {gid: v for gid, v in offsets.items() if is_move(v)}
+        if not changed:
+            return self
+        moves = dict(self.moves)
+        for gid, v in changed.items():
+            total = plus(moves.pop(gid, (0.0, 0.0, 0.0)), v)
+            if is_move(total):
+                moves[gid] = total
+        as_loaded = self._as_loaded if self._as_loaded is not None else self.elements
+        elements = [
+            now if now.global_id not in changed
+            else translated(was, moves[now.global_id]) if now.global_id in moves
+            else was
+            for now, was in zip(self.elements, as_loaded, strict=True)
+        ]
+        return replace(self, elements=elements, moves=moves, _as_loaded=as_loaded)
+
+    def as_loaded(self) -> LoadedModel:
+        """This model with every element where the file has it."""
+        return self if self._as_loaded is None else replace(self, elements=self._as_loaded, moves={}, _as_loaded=None)
 
     @property
     def by_id(self) -> dict[str, Any]:
@@ -305,6 +340,18 @@ def full_pass(model: LoadedModel, rules: list[Rule]) -> dict[str, Any]:
         "exact_backend": geometry_engine.exact_backend_available(),
         "graph": model.graph.as_dict() if model.graph is not None else None,
     }
+
+
+def is_move(vector_mm: Vector3) -> bool:
+    return any(abs(v) > NO_MOVE_MM for v in vector_mm)
+
+
+def plus(a: Vector3, b: Vector3) -> Vector3:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def minus(a: Vector3, b: Vector3) -> Vector3:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
 
 def translated(element: Any, vector_mm: tuple[float, float, float]) -> Any:

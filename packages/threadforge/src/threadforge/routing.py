@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from collections.abc import Callable
 from itertools import pairwise
 from typing import Any
 
@@ -420,11 +421,68 @@ def segment_aabb_distance(
     return distance(nearest), nearest
 
 
+def segment_distance(
+    p1: Point3, q1: Point3, p2: Point3, q2: Point3
+) -> tuple[float, Point3, Point3]:
+    """Closest points between segments p1–q1 and p2–q2 (Ericson,
+    Real-Time Collision Detection, §5.1.9).
+
+    Returns (distance, closest_on_1, closest_on_2).
+    """
+    # Direction vectors
+    d1 = (q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2])
+    d2 = (q2[0] - p2[0], q2[1] - p2[1], q2[2] - p2[2])
+    r = (p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2])
+    a = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2]
+    e = d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]
+    f = d2[0] * r[0] + d2[1] * r[1] + d2[2] * r[2]
+    eps = 1e-12
+
+    if a <= eps and e <= eps:
+        # both segments degenerate to points
+        c1, c2 = p1, p2
+    elif a <= eps:
+        s = 0.0
+        t = max(0.0, min(1.0, f / e))
+        c1 = p1
+        c2 = (p2[0] + t * d2[0], p2[1] + t * d2[1], p2[2] + t * d2[2])
+    else:
+        c = d1[0] * r[0] + d1[1] * r[1] + d1[2] * r[2]
+        if e <= eps:
+            t = 0.0
+            s = max(0.0, min(1.0, -c / a))
+        else:
+            b = d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]
+            denom = a * e - b * b
+            if denom > eps:
+                s = max(0.0, min(1.0, (b * f - c * e) / denom))
+            else:
+                s = 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = max(0.0, min(1.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = max(0.0, min(1.0, (b - c) / a))
+        c1 = (p1[0] + s * d1[0], p1[1] + s * d1[1], p1[2] + s * d1[2])
+        c2 = (p2[0] + t * d2[0], p2[1] + t * d2[1], p2[2] + t * d2[2])
+
+    dx, dy, dz = c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]
+    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    return dist, c1, c2
+
+
+def _manhattan(a: Point3, b: Point3) -> float:
+    return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
+
+
 def _capsule_clearance(p: Point3, capsules: list[dict[str, Any]], grid: float = 0.0) -> float:
     """Min distance from point to any capsule surface (negative = penetration).
 
-    When ``grid`` > 0, inflate radius to at least ~0.6·grid so coarse A* cells
-    cannot slip through thin pipe capsules.
+    When ``grid`` > 0, inflate radius to at least ~0.6·grid, so that a route on
+    grid points keeps some distance. What lies between two of them is not seen
+    here; route_astar measures the whole step.
     """
     best = 1e9
     for cap in capsules:
@@ -450,6 +508,52 @@ def _point_segment_distance(p: Point3, a: Point3, b: Point3) -> float:
     return math.sqrt((px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2)
 
 
+#: Two ends this close on an axis, in metres, are in line: no two elbows make so small a step.
+IN_LINE_M = 0.003
+
+
+def _axis_lines(start: float, end: float, grid: float) -> tuple[int, int, Callable[[int], float]]:
+    """The grid on one axis, with a line through each end: their numbers, and where line k is.
+
+    The line nearest an end is moved onto it. A nozzle rarely sits on the grid,
+    and a route that is squared up only from the first grid point on would reach
+    it at a slant. When one line is nearest to both ends, it becomes two.
+    """
+    first, last = round(start / grid), round(end / grid)
+    if abs(start - end) <= IN_LINE_M:
+        return first, first, lambda k: start if k == first else k * grid
+    if first != last:
+        own = {first: start, last: end}
+        return first, last, lambda k: own.get(k, k * grid)
+
+    low, high = min(start, end), max(start, end)
+
+    def line(k: int) -> float:
+        if k == first:
+            return low
+        return high if k == first + 1 else (k if k < first else k - 1) * grid
+
+    return first + (start > end), first + (end > start), line
+
+
+def _with_line(
+    at: float, first: int, last: int, line: Callable[[int], float], grid: float
+) -> tuple[int, int, Callable[[int], float]]:
+    """The same lines with one more at ``at``, unless there is one already."""
+    below = math.floor(at / grid) + 2
+    while line(below) > at + IN_LINE_M:
+        below -= 1
+    if abs(line(below) - at) <= IN_LINE_M:
+        return first, last, line
+
+    def with_it(k: int) -> float:
+        if k <= below:
+            return line(k)
+        return at if k == below + 1 else line(k - 1)
+
+    return first + (first > below), last + (last > below), with_it
+
+
 def route_astar(
     start: Point3,
     end: Point3,
@@ -462,8 +566,9 @@ def route_astar(
 ) -> dict[str, Any]:
     """3D grid A* with 6-connected Manhattan moves and bend penalty.
 
-    Obstacles: equipment AABBs (hard, kept ``clearance`` away from the route's
-    centreline), prior capsules (hard if dist < 0), volume exterior as soft
+    Every leg runs along an axis, up to both ends; see :func:`_axis_lines`.
+    Obstacles: equipment AABBs and prior capsules (hard, kept ``clearance`` away
+    from the route's centreline all along each step), volume exterior as soft
     cost. Returns points + accuracy.
     """
     obstacles = obstacles or {"aabbs": [], "capsules": [], "volumes": []}
@@ -472,16 +577,28 @@ def route_astar(
         for b in obstacles.get("aabbs") or []
     ]
     capsules = obstacles.get("capsules") or []
+    # Each capsule with how near a centreline may come, the box around that, and
+    # whether the route starts or ends inside it: at a tee, or at a crowded nozzle.
+    pipes: list[tuple[Point3, Point3, float, tuple[float, float, float, float, float, float], bool, bool]] = []
+    for cap in capsules:
+        p, q, reach = cap["a"], cap["b"], cap["radius"] + clearance
+        lo = [min(u, v) - reach for u, v in zip(p, q, strict=True)]
+        hi = [max(u, v) + reach for u, v in zip(p, q, strict=True)]
+        starts, ends = (_point_segment_distance(at, p, q) < reach for at in (start, end))
+        pipes.append((p, q, reach, (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]), starts, ends))
     volumes = obstacles.get("volumes") or []
+    preferred_z = obstacles.get("preferred_z")
 
-    def quantize(p: Point3) -> tuple[int, int, int]:
-        return (int(round(p[0] / grid)), int(round(p[1] / grid)), int(round(p[2] / grid)))
+    (x0, x1, x_at), (y0, y1, y_at), (z0, z1, z_at) = (
+        _axis_lines(a, b, grid) for a, b in zip(start, end, strict=True)
+    )
+    if preferred_z is not None:
+        z0, z1, z_at = _with_line(float(preferred_z), z0, z1, z_at, grid)
+    start_g, end_g = (x0, y0, z0), (x1, y1, z1)
 
     def dequant(g: tuple[int, int, int]) -> Point3:
-        return (g[0] * grid, g[1] * grid, g[2] * grid)
+        return (x_at(g[0]), y_at(g[1]), z_at(g[2]))
 
-    start_g = quantize(start)
-    end_g = quantize(end)
     if start_g == end_g:
         return {"points": [start, end], "accuracy": "astar", "expansions": 0}
 
@@ -508,9 +625,21 @@ def route_astar(
                 continue
             if _axis_segment_hits_aabb(a, b, box):
                 return True
+        # The same for the pipes: the lines are up to two grids apart, and one can lie between them.
+        for p, q, reach, around, starts, ends in pipes:
+            if not _axis_segment_hits_aabb(a, b, around):
+                continue
+            near = segment_distance(a, b, p, q)[0]
+            if near >= reach:
+                continue
+            # A route that starts or ends that near may go away from the pipe, or come to it.
+            if (starts and near >= _point_segment_distance(a, p, q) - 1e-9) or (
+                ends and near >= _point_segment_distance(b, p, q) - 1e-9
+            ):
+                continue
+            return True
         return False
 
-    preferred_z = obstacles.get("preferred_z")
     rack_aabb = obstacles.get("rack_aabb")
     tier_weight = float(obstacles.get("tier_weight") or 4.0)
 
@@ -534,20 +663,18 @@ def route_astar(
             cost += abs(p[2] - float(preferred_z)) * (tier_weight if in_rack else tier_weight * 0.75)
         return cost
 
-    # node: (f, g_cost, gx,gy,gz, parent_dir, bends, parent_key)
+    # node: (f, g_cost, gx,gy,gz, parent_dir)
     # parent_dir: 0=none, 1=±x, 2=±y, 3=±z
-    open_heap: list[tuple[float, float, int, int, int, int, int]] = []
-    heapq.heappush(open_heap, (0.0, 0.0, start_g[0], start_g[1], start_g[2], 0, 0))
+    open_heap: list[tuple[float, float, int, int, int, int]] = []
+    heapq.heappush(open_heap, (0.0, 0.0, start_g[0], start_g[1], start_g[2], 0))
     came_from: dict[tuple[int, int, int], tuple[int, int, int]] = {}
     g_score: dict[tuple[int, int, int], float] = {start_g: 0.0}
-    bend_count: dict[tuple[int, int, int], int] = {start_g: 0}
-    dir_at: dict[tuple[int, int, int], int] = {start_g: 0}
     expansions = 0
     neighbors = [(1, 0, 0, 1), (-1, 0, 0, 1), (0, 1, 0, 2), (0, -1, 0, 2), (0, 0, 1, 3), (0, 0, -1, 3)]
 
     found = False
     while open_heap and expansions < max_expansions:
-        f, cost, x, y, z, pdir, bends = heapq.heappop(open_heap)
+        f, cost, x, y, z, pdir = heapq.heappop(open_heap)
         expansions += 1
         cur = (x, y, z)
         if cur == end_g:
@@ -559,22 +686,17 @@ def route_astar(
             nxt = (x + dx, y + dy, z + dz)
             if blocked(nxt) or edge_blocked(cur, nxt):
                 continue
-            np = dequant(nxt)
+            parent_p, np = dequant(cur), dequant(nxt)
             # drain: non-increasing z from start toward end when end is lower
-            if drain_monotonic:
-                parent_p = dequant(cur)
-                if np[2] > parent_p[2] + 1e-9:
-                    continue
-            new_bends = bends + (0 if pdir == 0 or pdir == ndir else 1)
-            step = grid + soft_cost(nxt) + (bend_penalty if (pdir and pdir != ndir) else 0.0)
+            if drain_monotonic and np[2] > parent_p[2] + 1e-9:
+                continue
+            step = _manhattan(parent_p, np) + soft_cost(nxt) + (bend_penalty if (pdir and pdir != ndir) else 0.0)
             tentative = cost + step
             if tentative + 1e-12 < g_score.get(nxt, 1e18):
                 g_score[nxt] = tentative
                 came_from[nxt] = cur
-                bend_count[nxt] = new_bends
-                dir_at[nxt] = ndir
-                h = grid * (abs(nxt[0] - end_g[0]) + abs(nxt[1] - end_g[1]) + abs(nxt[2] - end_g[2]))
-                heapq.heappush(open_heap, (tentative + h, tentative, nxt[0], nxt[1], nxt[2], ndir, new_bends))
+                h = _manhattan(np, dequant(end_g))
+                heapq.heappush(open_heap, (tentative + h, tentative, nxt[0], nxt[1], nxt[2], ndir))
 
     if not found:
         pts = manhattan_route(start, end, prefer_order="xzy")
@@ -592,12 +714,7 @@ def route_astar(
         cur = came_from[cur]
         path_g.append(cur)
     path_g.reverse()
-    interior = [dequant(g) for g in path_g[1:-1]]
-    if drain_monotonic:
-        # The grid rounds the ends, by up to half a cell; the points between
-        # them must not climb above the inlet or dip below the outlet.
-        interior = [(p[0], p[1], min(max(p[2], end[2]), start[2])) for p in interior]
-    pts = [start, *interior, end]
+    pts = [dequant(g) for g in path_g]
     # collapse colinear grid jitter
     cleaned: list[Point3] = [pts[0]]
     for p in pts[1:]:
@@ -616,12 +733,12 @@ def route_astar(
         )
         if abs(cross[0]) + abs(cross[1]) + abs(cross[2]) > 1e-8:
             simp.append(b)
-    simp.append(cleaned[-1])
+    simp.append(end)  # up to IN_LINE_M from the line it is reached on
     return {
         "points": simp,
         "accuracy": "astar",
         "expansions": expansions,
-        "bends": bend_count.get(end_g, 0),
+        "bends": len(simp) - 2,
         "status": "ok",
     }
 

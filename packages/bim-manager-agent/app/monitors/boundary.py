@@ -14,7 +14,7 @@ is building any more.
 """
 from __future__ import annotations
 
-from app.kit.engine import translated
+from app.kit.engine import is_move, minus, translated
 from app.monitors.base import FAIL, PASS, UNPROVABLE, Check, Monitor, MonitorContext, MonitorResult
 from app.monitors.geometry import compare, in_range, judge_against, reach_m
 
@@ -64,9 +64,13 @@ class BoundaryMonitor(Monitor):
                 if el is None:
                     continue
                 offset = head.offset_for(gid) if head is not None else (0.0, 0.0, 0.0)
-                if any(offset):
-                    el = translated(el, offset)
+                if is_move(offset):
                     displaced += 1
+                if head is not None:
+                    # The model may hold this move already, or an older state of the branch.
+                    since = minus(offset, ctx.model.moves.get(gid, (0.0, 0.0, 0.0)))
+                    if is_move(since):
+                        el = translated(el, since)
                 neighbours.append(el)
 
         if head_source == "none":

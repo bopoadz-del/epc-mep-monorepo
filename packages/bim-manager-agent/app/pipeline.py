@@ -215,6 +215,8 @@ def _run_steps(
             rebased=verdict.rebase_enqueued,
         )
 
+    coordinator.clear_what_is_gone(model_version, model, rules)
+
     for zone in db.execute(
         select(Zone).where(
             Zone.model_version_id == model_version.id, Zone.status == "awaiting_review"

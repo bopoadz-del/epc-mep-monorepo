@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 
+from threadforge.tables import elbow_radius_m
+
 
 @dataclass
 class PCFEndPoint:
@@ -45,12 +47,13 @@ class PCFComponent:
 
     def length_mm(self) -> float:
         if self.kind == "ELBOW" and self.centre_point and len(self.end_points) >= 2:
-            # Arc length ≈ R * theta; R from centre to end, theta from ANGLE or 90°
-            r = math.sqrt(
+            # Arc length = R * theta. The centre point is where the two centrelines
+            # meet, so an end is R * tan(theta / 2) from it.
+            tangent = math.sqrt(
                 sum((self.end_points[0].as_tuple()[i] - self.centre_point[i]) ** 2 for i in range(3))
             )
-            if self.angle is not None:
-                theta = abs(self.angle) / 100.0 * math.pi / 180.0
+            if self.angle:
+                theta = math.radians(abs(self.angle) / 100.0)
             else:
                 # infer from vectors
                 a = self.end_points[0].as_tuple()
@@ -61,8 +64,10 @@ class PCFComponent:
                 n1 = math.sqrt(sum(x * x for x in v1)) or 1.0
                 n2 = math.sqrt(sum(x * x for x in v2)) or 1.0
                 dot = max(-1.0, min(1.0, sum(v1[i] * v2[i] for i in range(3)) / (n1 * n2)))
-                theta = math.acos(dot)
-            return r * theta
+                theta = math.pi - math.acos(dot)  # what the pipe turns by, not the angle between its legs
+            if theta < 1e-9:
+                return 2.0 * tangent
+            return elbow_radius_m(tangent, math.degrees(theta)) * theta
         if len(self.end_points) >= 2:
             return self.end_points[0].dist_mm(self.end_points[1])
         return 0.0

@@ -5,6 +5,8 @@ from __future__ import annotations
 from itertools import pairwise
 from pathlib import Path
 
+import pytest
+
 from tests.crafted import median_z_in_rack, three_service_rack_graph
 from tests.pins import RICH_TIER_PIN
 from threadforge.clash import clash_check, segment_distance
@@ -68,3 +70,18 @@ def test_astar_prefers_tiers_no_capsule_overlap():
                     dist, _, _ = segment_distance(a, b, c, d)
                     best = min(best, dist)
             assert best > 0.05, (ids[i], ids[j], best)
+
+
+@pytest.mark.parametrize(("nozzles", "tier"), [((9.76, 9.76), 10.0), ((9.76, 10.2), 10.0), ((5.0, 5.0), 6.2)])
+def test_a_line_runs_on_its_tier_and_not_beside_it(nozzles, tier):
+    """A nozzle near the tier takes the nearest grid line for itself; the tier keeps one of its own."""
+    g = three_service_rack_graph()
+    g.metadata["rack"]["tiers"]["high"] = tier
+    for name, z in zip(("EQ-R1A-N", "EQ-R1B-N"), nozzles, strict=True):
+        g.nozzles[name].z = z
+    generate_routes_astar(g)
+    route = g.routes["L-RACK-P"]
+    points = [(p["x"], p["y"], p["z"]) for p in route["points"]]
+    assert (route["accuracy"], route["rack_tier_z"]) == ("astar", tier)
+    assert (points[0][2], points[-1][2]) == nozzles
+    assert [p[2] for p in points[1:-1]] == [tier, tier]

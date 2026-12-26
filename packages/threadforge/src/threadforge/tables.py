@@ -337,6 +337,19 @@ def support_span_m(nominal_bore: str | None) -> float:
     return SUPPORT_SPAN_M[nearest]
 
 
+def _tangent_per_radius(turn_deg: float) -> float:
+    return 1.0 if turn_deg == 90.0 else math.tan(math.radians(turn_deg) / 2.0)  # tan(45°) is not quite 1 in floats
+
+
+def elbow_tangent_m(radius_m: float, turn_deg: float) -> float:
+    """From an elbow's end to the point where the two centrelines meet: R·tan(θ/2)."""
+    return radius_m * _tangent_per_radius(turn_deg)
+
+
+def elbow_radius_m(tangent_m: float, turn_deg: float) -> float:
+    return tangent_m / _tangent_per_radius(turn_deg)
+
+
 def long_radius_elbow_m(nominal_bore: str | None) -> float:
     """Long-radius elbow centreline radius (m) — ASME B16.9: R = 1.5 × NPS."""
     nps = parse_nps_inch(nominal_bore)

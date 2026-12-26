@@ -18,7 +18,7 @@ live plant credentials, or a CAD kernel. Each wall lists **why** and the
 | | |
 |---|---|
 | **Why** | Full certification / material catalogues remain proprietary. |
-| **Workaround** | Structurally valid sequential PCF (contiguous PIPE/ELBOW with LR tangents, positioned fittings, MATERIALS). `pcf_reader` enforces contiguity. Not Autodesk-certified. |
+| **Workaround** | Structurally valid sequential PCF (contiguous PIPE/ELBOW with LR tangents and the true angle, positioned fittings, MATERIALS). `ATTRIBUTE8` counts the elbows that had to be tighter than long radius. `pcf_reader` enforces contiguity. Not Autodesk-certified. |
 
 ## 3. Certified isometric drawings (ISOGEN / vendor iso engines)
 

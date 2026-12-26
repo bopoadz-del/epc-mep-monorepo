@@ -37,6 +37,12 @@
 - Security: over HTTP, input files are limited to uploads and bundled fixtures and `output_dir` to the key's own
   folder; other paths answer 403. The CLI, MCP and Python tools are unchanged.
 - Security: a key with `read` access can no longer upload, create jobs or run a tool that writes files, whatever its role.
+- Fix: a route to a nozzle off the 0.5 m grid ran its first or last leg at a slant, and the PCF called the bends there
+  90 degrees. The grid now has a line through both ends and through an enforced rack tier, so every leg runs along an
+  axis, and `ANGLE` is always computed from the route. The PCF reader and the spools measure elbows of any angle.
+- Fix: a route is kept clear of the lines routed before it all along each step, not only at the grid points.
+- An elbow may take the whole of a leg that ends the line, and half of one between two corners; it was 45% of either. The
+  PCF header says how many elbows are still tighter than long radius (`ATTRIBUTE8`). No pipe of no length is written.
 - MCP stdio server answers in MCP result shapes: `tools/call` returns `content` (JSON text) +
   `structuredContent` + `isError`, with invalid arguments and tool exceptions as `isError: true` results
   (unknown tool / malformed params stay `-32602`); `tools/list` input schemas are derived from the tool

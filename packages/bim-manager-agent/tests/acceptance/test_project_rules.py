@@ -80,7 +80,8 @@ def edit(client, zone_id, clash_id, vector):
         },
     )
     assert response.status_code == 200, response.text
-    (judged,) = response.json()["re_monitored"]
+    judged, *rested_on_it = response.json()["re_monitored"]
+    assert all(r["reopened"] for r in rested_on_it)
     after = client.get(f"/zones/{zone_id}/proposals").json()
     return judged, next(p for p in after if p["id"] == judged["proposal_id"])
 

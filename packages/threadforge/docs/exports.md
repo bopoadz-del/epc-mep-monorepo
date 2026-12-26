@@ -65,6 +65,12 @@ Off-page connectors plus battery limits.
 
 ### Spool PCF (`SPOOL-IDENTIFIER`, `WELD`)
 
+`ANGLE` is what the line turns by at that corner, in hundredths of a degree, and the end points lie R·tan(θ/2) from
+the `CENTRE-POINT`. Routed lines run along the axes up to both nozzles, wherever those sit. Ends up to 3 mm out of line
+are joined without a step. Where a corner is too close to the next one, or to the end of the line, for a long-radius
+elbow (1.5 × NPS), a tighter one is written and the header says `ATTRIBUTE8 ELBOWS TIGHTER THAN LONG RADIUS <count>`:
+such a corner needs a designer.
+
 Shop limits (not a piping-code stress rule): developed length ≤ 12.0 m; mass ≤ 2.0 t
 from ASME B36.10M kg/m (ρ = 7850 kg/m³); AABB extents fit ISO 668:2020 Table 1
 type 1AA shop box 12.0 × 2.4 × 2.4 m. Field welds at breaks; shop BW at metal

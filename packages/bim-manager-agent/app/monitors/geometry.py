@@ -1,7 +1,8 @@
 """GeometryMonitor -- does the moved element still fit where it now is?
 
 Re-judges the moved element against every element in its own zone plus the
-buffer, through the same ``geometry_engine`` that condemned the original clash.
+buffer, and everything beyond them that a long move could reach, through the
+same ``geometry_engine`` that condemned the original clash.
 Using the same engine is the point: a resolver that proposed moves against one
 notion of "clash" and verified them against another would be marking its own
 homework with a different rubric.
@@ -10,7 +11,7 @@ The test is comparative, not absolute. A congested zone can contain clashes this
 move was never meant to fix, and failing a proposal for a problem it did not
 create would stall the queue on the first crowded riser. So the monitor fails
 only on findings that are *new or worse* than the baseline measured before the
-move.
+move -- and, once other moves have been accepted, than the file it all began with.
 """
 from __future__ import annotations
 
@@ -73,6 +74,15 @@ def in_range(subject, others, pad_m: float) -> list:
         if engine.aabb_overlaps(subject.bbox, other.bbox, pad=pad_m):
             kept.append(other)
     return kept
+
+
+def in_reach(ctx: MonitorContext, rules=None) -> list:
+    """Everything the move could matter to, in the zone and its buffer and beyond.
+
+    The buffer is measured from the zone, and a long move can end beyond it.
+    """
+    others = [ctx.model.element(gid) for gid in sorted(ctx.model.by_id) if gid != ctx.element_gid]
+    return in_range(ctx.element(), others, reach_m(ctx, rules))
 
 
 def judge_against(subject, others, rules) -> dict[str, geometry_engine.Finding]:
@@ -185,10 +195,7 @@ class GeometryMonitor(Monitor):
                 ],
             )
 
-        scope_gids = sorted({*ctx.zone_gids, *ctx.buffer_gids} - {ctx.element_gid})
-        others = [ctx.model.element(g) for g in scope_gids]
-        others = [o for o in others if o is not None]
-        others = in_range(element, others, reach_m(ctx))
+        others = in_reach(ctx)
 
         before = ctx.baseline.get("geometry")
         if before is None:
@@ -198,6 +205,17 @@ class GeometryMonitor(Monitor):
         after = judge_against(moved, others, ctx.rules)
 
         introduced, worsened = compare(before, after)
+        if ctx.model.moves:
+            # Something may stand by now where this element stood in the file. Leaving
+            # the two in each other is then nothing new, and still nobody's to accept.
+            file, moves = ctx.model.as_loaded(), ctx.model.moves
+            there = [o for o in others if o.global_id in moves or element.global_id in moves]
+            drawn = before | judge_against(
+                file.element(element.global_id), [file.element(o.global_id) for o in there], ctx.rules
+            )
+            for found, against_the_file in zip((introduced, worsened), compare(drawn, after), strict=True):
+                known = {f["clash_id"] for f in found}
+                found.extend(f for f in against_the_file if f["clash_id"] not in known)
 
         checks = [
             *self._clears(ctx, moved),
@@ -207,7 +225,7 @@ class GeometryMonitor(Monitor):
                 (
                     f"move introduces {len(introduced)} finding(s) not present before"
                     if introduced
-                    else f"no new finding against {len(others)} element(s) in zone + buffer"
+                    else f"no new finding against {len(others)} element(s) within reach"
                 ),
                 {"introduced": introduced[:10]},
             ),

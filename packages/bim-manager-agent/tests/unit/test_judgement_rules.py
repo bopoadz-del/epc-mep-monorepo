@@ -11,7 +11,7 @@ import app.monitors.boundary as boundary_monitor
 import app.monitors.geometry as geometry_monitor
 import app.monitors.integrity as integrity_monitor
 from app.agents.coordinator import Coordinator, load_project_rules
-from app.agents.zone_resolver import ZoneResolver
+from app.agents.zone_resolver import ZoneResolver, backout_mm
 from app.agents.zoning import DEDICATED_CORRIDOR, DEDICATED_RISER, ZonePlan, buffer_gids, plan_zones
 from app.blocks import clearance_rules
 from app.kit.engine import candidate_pairs, load_model, translated
@@ -251,8 +251,8 @@ def test_only_pairs_with_a_service_in_them_and_near_enough_are_judged():
 )
 def test_the_way_out_of_an_overlap_is_its_thinnest_side(other, expected):
     a, b = _box("a", 0, 0, 0, 1, 1, 1), _box("b", *other)
-    assert Coordinator._backout_mm(a, b) == pytest.approx(expected)
-    assert Coordinator._backout_mm(b, a) == pytest.approx(expected)
+    assert backout_mm(a, b) == pytest.approx(expected)
+    assert backout_mm(b, a) == pytest.approx(expected)
 
 
 # -- a move must clear the clash it was made for ------------------------------
@@ -447,8 +447,8 @@ def test_only_a_neighbours_refusal_rules_out_a_direction(monkeypatch, refused_by
     elements = {g: SimpleNamespace(global_id=g, bbox=None, discipline="mep") for g in ("a", "b")}
     monitor = _Refuses(refused_by)
     resolver = ZoneResolver(
-        zone_id="z", zone_key="z", model=SimpleNamespace(element=elements.get), zone_gids=["a"], buffer_gids=[],
-        neighbour_zone_gids={}, rules=[], monitors=[monitor],
+        zone_id="z", zone_key="z", model=SimpleNamespace(element=elements.get, moves={}),
+        zone_gids=["a"], buffer_gids=[], neighbour_zone_gids={}, rules=[], monitors=[monitor],
     )
     clash = SimpleNamespace(id="c", clash_key="k", a_gid="a", b_gid="b", kind="hard", required_gap_mm=0.0, rule_id=None)
     outcome = resolver.resolve_clash(clash)

@@ -42,7 +42,7 @@ Every proposal runs all three. Not one, not the cheap two.
 
 | monitor | asks |
 |---|---|
-| **geometry** | is the clash gone, and does the moved element fit where it now is? Re-judged by the same engine that condemned it. |
+| **geometry** | is the clash gone, and does the moved element fit where it now is? Re-judged by the same engine that condemned it, on the building as the moves accepted so far leave it. |
 | **boundary** | does this push a problem into somebody else's zone? Judged against neighbours' **current branch heads**, not their as-loaded positions. |
 | **integrity** | is it still a working part of a system — joints intact, fall preserved, clearances met, access kept? |
 
@@ -51,6 +51,24 @@ three-valued: `pass`, `fail`, or **`unprovable`**. `unprovable` means the model
 does not carry the data the check needs — no ports, no approved access rule. It is never
 recorded as a pass, because "we checked and it is fine" and "we could not check"
 are different sentences and only one of them is usually true.
+
+Accepted moves are made together, so they are judged together: each on top of the
+ones before it, in its own zone and in the zones beside it. If an accepted move
+has cleared another clash as well, that clash gets a zero move (`none`), not a
+second one, also when nothing had solved it in its own turn.
+
+When a reviewer edits or rejects a move, it is taken back, and the moves that
+rested on it are judged again. `re_monitored` lists what is different after that:
+
+- a move that no longer holds goes back to `proposed` (`reopened: true`);
+- one that is already merged is left, with `reopened: false`, and its entry in the
+  change set reads `no_longer_holds` until it does again;
+- an escalated clash that the edit cleared is accepted with a zero move
+  (`cleared_by_other_moves: true`).
+
+One review of a model version runs at a time, and it changes the ledger, the
+branches and the change sets together or not at all: a review that failed can be
+sent again. If the database is held by another change, the answer is 503.
 
 ### What it refuses to do
 
@@ -178,7 +196,7 @@ rule for that exact pair is used before one for "any system", even a stricter on
 | `GET /models/{v}` | one model version: status, IFC sha256, element count, stats |
 | `GET /models/{v}/zones` | zones, ordered by priority |
 | `GET /zones/{z}/clashes` · `GET /zones/{z}/proposals` | with full monitor evidence |
-| `POST /zones/{z}/review` | `approve` \| `reject` \| `edit` — an edit is re-monitored |
+| `POST /zones/{z}/review` | `approve` \| `reject` \| `edit`. An edit is re-monitored, and so is every accepted move that an edit or a rejection could matter to |
 | `GET /zones/{z}/change_set.json` · `GET /zones/{z}/bcf.zip` | the deliverables |
 | `GET /models/{v}/diff/{prev}` | resolved / regressed / new / persisting; 409 unless both versions are `reviewed` |
 | `GET /events/{topic}` | SSE with heartbeat; the topic is a model version or zone id of the key's own project, or `*` with the bootstrap key |

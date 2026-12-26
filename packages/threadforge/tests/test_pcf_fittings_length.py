@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from tests.crafted import _crafted
@@ -12,12 +14,14 @@ from threadforge.pcf_reader import (
     assert_gasket_flanked_by_flanges,
     assert_no_zero_length,
     parse_pcf,
+    structure_problems,
     total_centreline_length_mm,
 )
 from threadforge.routing import ensure_routes, get_route
 from threadforge.tables import (
     flange_thickness_m,
     gasket_thickness_m,
+    long_radius_elbow_m,
     reducer_face_to_face_m,
     valve_face_to_face_m,
 )
@@ -94,3 +98,60 @@ def test_a_fitting_sits_where_the_drawing_says_whichever_way_the_line_runs(start
     a, b = (e.as_tuple() for e in valve.end_points[:2])
     middle = [(p + q) / 2 for p, q in zip(a, b, strict=True)]
     assert middle == pytest.approx([1000 * (s + d * station / 10) for s, d in zip(start, run, strict=True)], abs=1)
+
+
+@pytest.mark.parametrize("turn", [90.0, 45.0, 30.0, 8.13, 120.0])
+def test_an_elbow_is_written_with_the_angle_the_line_turns_by(turn):
+    corner, u = (20.0, 0.0, 5.0), (math.cos(math.radians(turn)), math.sin(math.radians(turn)))
+    g = _crafted("L", "L", [(0.0, 0.0, 5.0), corner, (20.0 + 20.0 * u[0], 20.0 * u[1], 5.0)], '6"')
+    text = write_pcf_text(g, "L")
+    doc = parse_pcf(text)
+    assert_contiguous(doc, tol_mm=1.0)
+    (elbow,) = [c for c in doc.components if c.kind == "ELBOW"]
+    assert elbow.angle == round(turn * 100)
+    radius = long_radius_elbow_m('6"') * 1000
+    tangent = radius * math.tan(math.radians(turn) / 2)
+    # The end points say the same as the angle: both a tangent away from the corner.
+    for point in elbow.end_points[:2]:
+        assert math.dist(point.as_tuple(), elbow.centre_point) == pytest.approx(tangent, abs=1)
+    assert elbow.length_mm() == pytest.approx(radius * math.radians(turn), abs=3)
+    elbow.angle = None  # a file may leave it out
+    assert elbow.length_mm() == pytest.approx(radius * math.radians(turn), abs=3)
+    assert "TIGHTER" not in text
+    # What the shop cuts and bends: two straights short of the corner by a tangent each, and the arc.
+    spools = g.routes["L"]["spools"]["spools"]
+    assert sum(s["length_m"] for s in spools) * 1000 == pytest.approx(
+        40000 - 2 * tangent + radius * math.radians(turn), abs=1
+    )
+
+
+def test_a_line_that_goes_straight_on_has_no_elbow():
+    g = _crafted("L", "L", [(0.0, 0.0, 5.0), (3.0, 4.0, 5.0), (6.0, 8.0, 5.0)], '6"')
+    assert "ELBOW" not in write_pcf_text(g, "L")
+
+
+def test_corners_too_close_for_long_radius_elbows_are_said_to_be():
+    g = _crafted("L", "L", [(0.0, 0.0, 5.0), (5.0, 0.0, 5.0), (5.0, 0.2, 5.0), (9.0, 0.2, 5.0)], '6"')
+    text = write_pcf_text(g, "L")
+    assert "ATTRIBUTE8               ELBOWS TIGHTER THAN LONG RADIUS 2" in text
+    assert_contiguous(parse_pcf(text), tol_mm=1.0)
+
+
+def test_an_elbow_may_take_the_whole_of_a_leg_that_ends_the_line():
+    # 8": R = 305 mm fits in the last 0.5 m, where no other elbow needs any of it.
+    g = _crafted("L", "L", [(0.0, 0.0, 5.0), (6.0, 0.0, 5.0), (6.0, 0.0, 5.5)], '8"')
+    text = write_pcf_text(g, "L")
+    assert "TIGHTER" not in text
+    (elbow,) = [c for c in parse_pcf(text).components if c.kind == "ELBOW"]
+    assert [p.as_tuple() for p in elbow.end_points[:2]] == [(5695, 0, 5000), (6000, 0, 5305)]
+
+
+def test_two_elbows_that_fill_the_leg_between_them_have_no_pipe_there():
+    radius = long_radius_elbow_m('6"')
+    legs = [(0.0, 0.0, 5.0), (5.0, 0.0, 5.0), (5.0, 2 * radius, 5.0), (9.0, 2 * radius, 5.0)]
+    for points, tight in ((legs, False), ([legs[0], legs[1], (5.0, 0.005, 5.0), (9.0, 0.005, 5.0)], True)):
+        text = write_pcf_text(_crafted("L", "L", points, '6"'), "L")
+        doc = parse_pcf(text)
+        assert structure_problems(doc) == []
+        assert [c.kind for c in doc.components if c.kind in ("PIPE", "ELBOW")] == ["PIPE", "ELBOW", "ELBOW", "PIPE"]
+        assert ("TIGHTER THAN LONG RADIUS 2" in text) is tight

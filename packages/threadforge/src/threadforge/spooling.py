@@ -25,7 +25,7 @@ import logging
 import math
 from typing import Any
 
-from threadforge.tables import mass_per_m, wall_thickness_mm
+from threadforge.tables import elbow_radius_m, mass_per_m, wall_thickness_mm
 
 logger = logging.getLogger("threadforge.spooling")
 
@@ -114,10 +114,9 @@ def segment_length_m(seg: dict[str, Any]) -> float:
     pb = (float(b[0]), float(b[1]), float(b[2]))
     if kind == "ELBOW" and seg.get("centre") is not None:
         centre = (float(seg["centre"][0]), float(seg["centre"][1]), float(seg["centre"][2]))
-        r = float(seg.get("r") or _dist(pa, centre))
-        ang_cs = float(seg.get("angle") or 9000)
-        theta = abs(ang_cs) / 100.0 * math.pi / 180.0
-        return r * theta
+        turn = abs(float(seg.get("angle") or 9000)) / 100.0
+        r = float(seg.get("r") or elbow_radius_m(_dist(pa, centre), turn))
+        return r * math.radians(turn)
     return _dist(pa, pb)
 
 

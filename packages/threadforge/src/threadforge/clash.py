@@ -1,13 +1,12 @@
 """Pipe clash detection via capsule / AABB / cylinder geometry (W7 dropped).
 
-Segment–segment closest points follow Ericson, Real-Time Collision Detection
-(§5.1.9). No CAD kernel required.
+No CAD kernel required; the distances are in :mod:`threadforge.routing`, which
+keeps its routes apart with the same ones.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import uuid
 from itertools import pairwise
 from pathlib import Path
@@ -16,7 +15,7 @@ from typing import Any
 from eng_common.pipe_sizes import outside_diameter_mm
 from threadforge.graph import TopologyGraph
 from threadforge.models import ArtefactDescriptor, ArtefactKind, Pipeline
-from threadforge.routing import ensure_routes, has_invented_ends, segment_aabb_distance
+from threadforge.routing import ensure_routes, has_invented_ends, segment_aabb_distance, segment_distance
 from threadforge.tables import insulation_od_mm
 
 # Valve handwheel access envelope — 600 mm hemisphere.
@@ -30,57 +29,6 @@ Point3 = tuple[float, float, float]
 
 def _aid(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
-
-
-def segment_distance(
-    p1: Point3, q1: Point3, p2: Point3, q2: Point3
-) -> tuple[float, Point3, Point3]:
-    """Closest points between segments p1–q1 and p2–q2 (Ericson).
-
-    Returns (distance, closest_on_1, closest_on_2).
-    """
-    # Direction vectors
-    d1 = (q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2])
-    d2 = (q2[0] - p2[0], q2[1] - p2[1], q2[2] - p2[2])
-    r = (p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2])
-    a = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2]
-    e = d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]
-    f = d2[0] * r[0] + d2[1] * r[1] + d2[2] * r[2]
-    eps = 1e-12
-
-    if a <= eps and e <= eps:
-        # both segments degenerate to points
-        c1, c2 = p1, p2
-    elif a <= eps:
-        s = 0.0
-        t = max(0.0, min(1.0, f / e))
-        c1 = p1
-        c2 = (p2[0] + t * d2[0], p2[1] + t * d2[1], p2[2] + t * d2[2])
-    else:
-        c = d1[0] * r[0] + d1[1] * r[1] + d1[2] * r[2]
-        if e <= eps:
-            t = 0.0
-            s = max(0.0, min(1.0, -c / a))
-        else:
-            b = d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]
-            denom = a * e - b * b
-            if denom > eps:
-                s = max(0.0, min(1.0, (b * f - c * e) / denom))
-            else:
-                s = 0.0
-            t = (b * s + f) / e
-            if t < 0.0:
-                t = 0.0
-                s = max(0.0, min(1.0, -c / a))
-            elif t > 1.0:
-                t = 1.0
-                s = max(0.0, min(1.0, (b - c) / a))
-        c1 = (p1[0] + s * d1[0], p1[1] + s * d1[1], p1[2] + s * d1[2])
-        c2 = (p2[0] + t * d2[0], p2[1] + t * d2[1], p2[2] + t * d2[2])
-
-    dx, dy, dz = c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]
-    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-    return dist, c1, c2
 
 
 def capsule_aabb(
