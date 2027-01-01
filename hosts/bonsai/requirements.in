@@ -1,0 +1,57 @@
+# What the Bonsai host runs on. Compiled to requirements.txt (exact versions and hashes) with
+#   uv pip compile --python-version 3.13 --python-platform x86_64-manylinux_2_31 --generate-hashes \
+#     --no-header -o requirements.txt requirements.in
+# Never add the PyPI package named "bonsai": it is an unrelated LDAP library. Bonsai itself is
+# not on PyPI and is taken from its source at a pinned tag (see install.sh).
+
+# Blender as a Python module, and the IFC library Bonsai 0.9.0post1 was released with.
+bpy==5.3.1
+ifcopenshell==0.9.0.post1
+
+# The IfcOpenShell tools Bonsai imports when it registers (its Makefile builds them from the same tag).
+bcf-client==0.9.0
+bsdd==0.9.0
+ifc4d==0.9.0
+ifc5d==0.9.0
+ifccityjson==0.9.0
+ifcclash==0.9.0
+ifccsv==0.9.0
+ifcdiff==0.9.0
+ifcfm==0.9.0
+ifcpatch==0.9.0
+ifctester==0.9.0
+
+# BUNDLED_WHEELS of Bonsai's Makefile at that tag, less the test and Brick tooling
+# (pytest, brickschema, brickschema-rdflib-sqlalchemy, alembic): Bonsai registers without them.
+GitPython
+typing_extensions
+pandas
+openpyxl
+cjio>=0.8,<0.10
+natsort
+ezdxf
+xsdata
+xmlschema
+elementpath
+six
+lxml
+markdown-it-py
+mdurl
+shapely
+pillow
+pystache
+svgwrite
+python-dateutil
+isodate
+networkx
+deepdiff
+lark
+PyP6Xer
+python-socketio[asyncio_client]
+aiohttp
+platformdirs
+pytz
+tzfpy
+pyradiance
+flask
+odfpy
