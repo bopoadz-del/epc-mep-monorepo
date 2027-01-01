@@ -1,4 +1,4 @@
-# mep-judge findings (F1-F20)
+# mep-judge findings (F1-F22)
 
 Engineering findings recorded while the service was built. Each one is a fault the code
 now handles; the paragraph under it says what was found and what changed. Run
@@ -399,3 +399,29 @@ against this model", and was counted in `fully_verified`.
 **Handled:** a third label, `none`, for a clash without an accepted move, and a
 count of its own, `without_an_accepted_move`. A fourth, `no_longer_holds`, is for the
 case in F19.
+
+## F22 — joints recorded the IFC4 way were not read, and tearing one passed
+**Found:** by an independent reviewer, with a model written by IfcOpenShell's own
+authoring API.
+
+The kit finds the element a port belongs to through `IfcRelConnectsPortToElement` or
+the port's `ContainedIn`. An IFC4 file nests a port to its element (`IfcRelNests`).
+For such a file the kit found no element for either port of a joint and dropped it,
+and it joined the ports of one element to each other under the ports' own ids. The
+graph then counted as available, no element had a joint in it, and
+`still_connected` answered "model records no joints on this element; none can be
+broken": a pass, for a move that pulls two joined ducts apart. Two joined pieces that
+overlap, as a pipe in its socket does, were reported as a clash.
+
+**Handled:** `app/kit/ports.py` takes the kit's graph and completes it. A nested port
+belongs to the element it is nested to. Joints between ports are made joints between
+their elements, and the port-to-port entries are dropped. A joint between two ports
+for which the file names no element is counted (`connections_unresolved`), and while
+there is one, no element is called free of joints: the check fails where a named
+joint is torn and is `unprovable` otherwise. A file whose ports are connected to
+nothing says nothing about joints, and the check is `unprovable` there too. The kit
+is pinned and was not edited. The mesh cache has a new version, because a cached
+model holds the joints as they were read.
+
+**Still true:** a joint that the file records in neither of these ways is not known
+to the service.

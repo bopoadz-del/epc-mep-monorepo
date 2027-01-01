@@ -32,11 +32,19 @@ JOINT_TOLERANCE_MM = 1.0
 
 def _connectivity_check(ctx: MonitorContext) -> Check:
     graph = getattr(ctx.model, "graph", None)
+    # Joints between ports for which the file names no element: any element may be one end.
+    unnamed = getattr(graph, "unresolved", 0)
     if graph is None or not getattr(graph, "available", False):
+        if unnamed:
+            said = f"model records {unnamed} joint(s) between ports without naming their elements"
+        elif graph is not None and graph.ports_seen:
+            said = f"model has {graph.ports_seen} port(s) and records no joint between two elements"
+        else:
+            said = "model carries no port or nesting relationships"
         return Check(
             "still_connected",
             UNPROVABLE,
-            "model carries no port or nesting relationships; connectivity cannot be checked",
+            f"{said}; connectivity cannot be checked",
             {"graph": graph.as_dict() if graph is not None else None},
         )
 
@@ -47,17 +55,8 @@ def _connectivity_check(ctx: MonitorContext) -> Check:
         for other in edge
         if other != ctx.element_gid
     ]
-    if not partners:
-        return Check(
-            "still_connected",
-            PASS,
-            "model records no joints on this element; none can be broken",
-            {"partners": []},
-        )
-
     magnitude = sum(v * v for v in ctx.vector_mm) ** 0.5
-    moving_partners = [p for p in partners if p in set(ctx.zone_gids) | set(ctx.buffer_gids)]
-    if magnitude > JOINT_TOLERANCE_MM:
+    if partners and magnitude > JOINT_TOLERANCE_MM:
         return Check(
             "still_connected",
             FAIL,
@@ -67,6 +66,22 @@ def _connectivity_check(ctx: MonitorContext) -> Check:
             ),
             {"partners": partners[:10], "displacement_mm": round(magnitude, 2)},
         )
+    if unnamed:
+        return Check(
+            "still_connected",
+            UNPROVABLE,
+            f"model records {unnamed} joint(s) between ports without naming their elements; "
+            "this element may be an end of one",
+            {"graph": graph.as_dict(), "partners": partners[:10]},
+        )
+    if not partners:
+        return Check(
+            "still_connected",
+            PASS,
+            "model records no joints on this element; none can be broken",
+            {"partners": []},
+        )
+    moving_partners = [p for p in partners if p in set(ctx.zone_gids) | set(ctx.buffer_gids)]
     return Check(
         "still_connected",
         PASS,

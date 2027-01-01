@@ -29,10 +29,12 @@ from app.blocks import (  # type: ignore[attr-defined]
     ifc_loader,
 )  # app.blocks.__path__ is set at runtime; see app/blocks/__init__.py
 from app.blocks.clearance_rules import Rule
+from app.kit.ports import read_joints
 from eng_common.hashing import file_sha256
 from eng_common.ifc import IncompleteModel, open_model
 
-MESH_CACHE_VERSION = 3
+#: 4: the joints in a cached model are read by app.kit.ports, also from nested ports.
+MESH_CACHE_VERSION = 4
 
 Vector3 = tuple[float, float, float]
 
@@ -148,7 +150,7 @@ def load_model(
     elements = list(
         ifc_loader.load_elements(path, include_structural=include_structural, limit=limit)
     )
-    graph = connectivity.build_graph(raw)
+    graph = read_joints(raw)
     unjudged = _without_a_shape(raw, elements, include_structural) if limit is None else None
 
     loaded = LoadedModel(path=path, sha256=sha, elements=elements, graph=graph, unjudged=unjudged)

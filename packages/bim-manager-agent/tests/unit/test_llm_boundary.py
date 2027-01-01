@@ -21,6 +21,7 @@ APP = Path(__file__).resolve().parent.parent.parent / "app"
 DECISION_MODULES = [
     "kit/distance.py",
     "kit/engine.py",
+    "kit/ports.py",
     "kit/systems.py",
     "monitors/base.py",
     "monitors/geometry.py",
