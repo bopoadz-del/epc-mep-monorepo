@@ -89,12 +89,20 @@ def in_range(subject, others, pad_m: float) -> list:
     return kept
 
 
+def moved_together(ctx: MonitorContext) -> dict[str, list[str]]:
+    """For a monitor's evidence: what it judged, when that is more than one element."""
+    gids = ctx.moving_gids()
+    return {"moved_together": gids} if len(gids) > 1 else {}
+
+
 def in_reach(ctx: MonitorContext, element, rules=None) -> list:
     """Everything this move of ``element`` could matter to, in the zone and its buffer and beyond.
 
-    The buffer is measured from the zone, and a long move can end beyond it.
+    The buffer is measured from the zone, and a long move can end beyond it. What
+    moves along is not among it: nothing changes between the two.
     """
-    others = [other for gid, other in sorted(ctx.model.by_id.items()) if gid != element.global_id]
+    along = set(ctx.moving_gids())
+    others = [other for gid, other in sorted(ctx.model.by_id.items()) if gid not in along]
     return in_range(element, others, reach_m(ctx, element, rules))
 
 
@@ -181,6 +189,8 @@ class GeometryMonitor(Monitor):
         partner = ctx.model.element(ctx.partner_gid) if ctx.partner_gid else None
         if partner is None:
             return []
+        if partner.global_id in ctx.moving_gids():  # it goes along, and the clash with it
+            partner = translated(partner, ctx.vector_mm)
         (finding,) = judge_against(moved, [partner], ctx.rules).values()
         left = finding.kind in ACTIVE_KINDS
         return [
@@ -195,50 +205,50 @@ class GeometryMonitor(Monitor):
         ]
 
     def run(self, ctx: MonitorContext) -> MonitorResult:
-        element = ctx.element()
-        if element is None:
-            return MonitorResult.from_checks(
-                self.name,
-                [
-                    Check(
-                        "element_present",
-                        FAIL,
-                        f"{ctx.element_gid} is not in the loaded model",
-                    )
-                ],
-            )
+        missing = ctx.missing()
+        if missing:
+            return MonitorResult.from_checks(self.name, missing)
 
-        others = in_reach(ctx, element)
-
-        before = ctx.baseline.get("geometry")
-        if before is None:
-            before = judge_against(element, others, ctx.rules)
-
-        moved = translated(element, ctx.vector_mm)
-        after = judge_against(moved, others, ctx.rules)
+        moving = ctx.moving()
+        given = ctx.baseline.get("geometry")
+        before: dict[str, geometry_engine.Finding] = given or {}
+        after: dict[str, geometry_engine.Finding] = {}
+        drawn: dict[str, geometry_engine.Finding] = {}
+        met: set[str] = set()
+        moves, file = ctx.model.moves, ctx.model.as_loaded()
+        for element in moving:
+            others = in_reach(ctx, element)
+            met.update(o.global_id for o in others)
+            if given is None:
+                before = before | judge_against(element, others, ctx.rules)
+            after |= judge_against(translated(element, ctx.vector_mm), others, ctx.rules)
+            if moves:
+                # Something may stand by now where this element stood in the file. Leaving
+                # the two in each other is then nothing new, and still nobody's to accept.
+                # Two that move along together stay as they stand, in each other or not.
+                along = [m for m in moving if m is not element]
+                together = judge_against(element, along, ctx.rules)
+                before, after = before | together, after | together
+                there = [o for o in [*others, *along] if o.global_id in moves or element.global_id in moves]
+                drawn |= judge_against(
+                    file.element(element.global_id), [file.element(o.global_id) for o in there], ctx.rules
+                )
 
         introduced, worsened = compare(before, after)
-        if ctx.model.moves:
-            # Something may stand by now where this element stood in the file. Leaving
-            # the two in each other is then nothing new, and still nobody's to accept.
-            file, moves = ctx.model.as_loaded(), ctx.model.moves
-            there = [o for o in others if o.global_id in moves or element.global_id in moves]
-            drawn = before | judge_against(
-                file.element(element.global_id), [file.element(o.global_id) for o in there], ctx.rules
-            )
-            for found, against_the_file in zip((introduced, worsened), compare(drawn, after), strict=True):
+        if moves:
+            for found, against_the_file in zip((introduced, worsened), compare(before | drawn, after), strict=True):
                 known = {f["clash_id"] for f in found}
                 found.extend(f for f in against_the_file if f["clash_id"] not in known)
 
         checks = [
-            *self._clears(ctx, moved),
+            *self._clears(ctx, translated(moving[0], ctx.vector_mm)),
             Check(
                 "no_new_clash",
                 FAIL if introduced else PASS,
                 (
                     f"move introduces {len(introduced)} finding(s) not present before"
                     if introduced
-                    else f"no new finding against {len(others)} element(s) within reach"
+                    else f"no new finding against {len(met)} element(s) within reach"
                 ),
                 {"introduced": introduced[:10]},
             ),
@@ -258,8 +268,9 @@ class GeometryMonitor(Monitor):
             self.name,
             checks,
             {
-                "scope_elements": len(others),
+                "scope_elements": len(met),
                 "exact_backend": geometry_engine.exact_backend_available(),
                 "vector_mm": list(ctx.vector_mm),
+                **moved_together(ctx),
             },
         )

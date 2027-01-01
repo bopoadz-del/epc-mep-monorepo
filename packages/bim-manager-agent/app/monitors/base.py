@@ -126,7 +126,12 @@ class MonitorResult:
 
 @dataclass
 class MonitorContext:
-    """Everything the monitors need to judge one proposed move."""
+    """Everything the monitors need to judge one proposed move.
+
+    A move is of one element, or of a joined run of them by one vector: then
+    ``element_gid`` is the one whose clash it is for, ``with_gids`` are the others,
+    and every monitor judges all of them together.
+    """
 
     model: Any
     element_gid: str
@@ -142,9 +147,26 @@ class MonitorContext:
     baseline: dict[str, Any] = field(default_factory=dict)
     #: The other element of the clash this move is meant to clear.
     partner_gid: str | None = None
+    #: The elements that go along, by the same vector.
+    with_gids: tuple[str, ...] = ()
 
     def element(self) -> Any:
         return self.model.element(self.element_gid)
+
+    def moving_gids(self) -> list[str]:
+        return list(dict.fromkeys((self.element_gid, *self.with_gids)))
+
+    def moving(self) -> list[Any]:
+        """The elements that move, where they stand before it."""
+        return [self.model.element(gid) for gid in self.moving_gids()]
+
+    def missing(self) -> list[Check]:
+        """A failed check for every element of the move that is not in the model."""
+        return [
+            Check("element_present", FAIL, f"{gid} is not in the loaded model")
+            for gid, element in zip(self.moving_gids(), self.moving(), strict=True)
+            if element is None
+        ]
 
 
 class Monitor:

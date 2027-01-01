@@ -1,4 +1,4 @@
-# mep-judge findings (F1-F21)
+# mep-judge findings (F1-F22)
 
 Engineering findings recorded while the service was built. Each one is a fault the code
 now handles; the paragraph under it says what was found and what changed. Run
@@ -429,3 +429,36 @@ element, so a reviewer of a model like this one has a third check to acknowledge
 
 **Still true:** a rule for a system that is in the model, with nothing of it within
 reach, passes: the distance really is larger than required.
+
+## F22 — a drain was taken apart, and the verdict did not say so
+**Found:** by looking at what the accepted moves do to the one real building. Two
+clashes there were "solved" by sliding a piece 86 mm wide and 498 mm long 315 mm
+sideways, out of the middle of a rainwater pipe of seven pieces.
+
+Two things let it through:
+
+- A move was of one element. Whatever is joined to it stayed where it was, and a run
+  of joined pieces could not be judged as one. In a model with ports nearly every
+  move was refused for that reason, and in one without ports none was.
+- Without ports the check answered `unprovable`, which is right, and named nothing,
+  so the engineer who had to acknowledge it was not told that a drain was coming apart.
+
+**Handled:**
+- A move can be of a run: `MonitorContext.with_gids` are the elements that go along,
+  and all three monitors judge all of them. A recorded joint at the end of what moves
+  is broken, and fails. A drain anywhere in it keeps its height. `app/kit/joints.py`
+  finds the run of an element.
+- Without a recorded joint, the pieces of the same system that meet the moved one in
+  the file, and that it is moved away from, are named in the check and stay
+  `unprovable`. Two pieces meet if they overlap or lie within the 1 mm that a joint
+  may bear, a figure this monitor already used. In the real building 46 of the 47 pairs
+  of services within 50 mm of each other do.
+
+On the real building every clash ended as it did before, with the same move. The
+pieces left behind are named on all of them. Both moves take a piece out of a pipe of
+seven. Moved whole, one pipe runs into the building and is refused. The other gets clear
+of the wall it is in with every piece kept.
+
+**Still true:** the resolver proposes moves of one element, and a stored proposal holds
+one. A run is judged when a caller asks for it. Pieces of different systems that meet
+are never taken for a joint, so a pipe that meets a pump of another system is not named.

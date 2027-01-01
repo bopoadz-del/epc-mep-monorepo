@@ -12,7 +12,7 @@ the same loader production uses.
 | | |
 |---|---|
 | tests | `uv run pytest tests -q`, all pass; CI fails on a skipped one |
-| mutation probes | `scripts/mutation_probes.py`: **48 killed / 48**, 0 survivors (+1 control) |
+| mutation probes | `scripts/mutation_probes.py`: **59 killed / 59**, 0 survivors (+1 control) |
 | coverage, `app/agents` + `app/monitors` | **96.5%** statement (floor: 85%) |
 | ruff, mypy | clean |
 | placeholders | **0** |
@@ -39,6 +39,8 @@ same machine it took 166 s before F21.
 | **proposals no monitor objected to** (`verified_conditional`) | **4**: two moves, and two clashes those moves clear as well |
 | clashes sent to a person (`escalated`) | 3: every move tried left the clash standing |
 | checks this model could answer | 70% (`access_preserved`, `still_connected` and `clearances_satisfied` could not be) |
+| pieces the accepted moves leave behind, named | 2 for each moved element |
+| the same moves for the whole pipe of 7 pieces | one refused, it runs into the building; one clear of its wall with nothing left behind |
 | boundary-owned clashes | 7 |
 
 The queue was worked in priority order, congestion first:
@@ -170,7 +172,7 @@ every push. Everything except the Render deploy is proven.
 | | |
 |---|---|
 | coverage, agents + monitors | **96.5%** statement (floor: 85%) |
-| mutation probes | **48 / 48 killed**, 0 survivors |
+| mutation probes | **59 / 59 killed**, 0 survivors |
 | control probe | behaved (suite stayed green on an inert edit) |
 
 The probes are not decoration. The first run had **three survivors** — the retry

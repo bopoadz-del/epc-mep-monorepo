@@ -15,8 +15,10 @@ from app.blocks.ifc_loader import model_sha256
 
 from app.agents.coordinator import Coordinator, load_project_rules
 from app.kit.engine import load_model
+from app.kit.joints import joined_run
 from app.ledger import history
 from app.models import Clash, Proposal, Zone
+from app.monitors import ALL_MONITORS, MonitorContext, run_all
 from app.pipeline import run_pipeline
 from tests.conftest import ALIASES, GENERATED, SCHEPENDOMLAAN, make_model_version, requires
 
@@ -34,6 +36,11 @@ def _evidence(settings, name: str, payload: dict) -> None:
     (EVIDENCE_DIR / f"{name}.json").write_text(
         json.dumps(payload, indent=2, default=str), encoding="utf-8"
     )
+
+
+def _possible_joints(integrity: dict) -> list[str]:
+    (check,) = [c for c in integrity["checks"] if c["name"] == "still_connected"]
+    return sorted(j["touches"] for j in check["data"].get("possible_joints", []))
 
 
 # -- A1 --------------------------------------------------------------------
@@ -90,6 +97,34 @@ def test_A1_schependomlaan_through_the_full_pipeline(db, project, settings, stor
         # The shipped rules are for gas and sprinklers, and there are none here.
         assert "integrity.clearances_satisfied" in proposal.unprovable_checks
 
+    # F21. Each of these moves takes a piece out of a rainwater pipe. The file records no
+    # joint, so none can be proven broken, and every piece left behind is named instead.
+    moved = [p for p in conditional if any(p.move_vector)]
+    left_behind = {p.element_gid: _possible_joints(p.monitor_integrity) for p in moved}
+    assert left_behind and all(len(pieces) == 2 for pieces in left_behind.values()), left_behind
+
+    # Both are a pipe of seven pieces. Moved whole, one runs into the building and the other
+    # gets clear of the wall it is in with nothing left behind.
+    walls = {"0bt_nRQyfDN8YfRjsoVHLW": "2r3yVmqMz9zBwYn9dHz5cg", "1McJJLXTj2egVhpYy4cxHf": "00$z$gLSv2BR45OgtA7FON"}
+    model = load_model(SCHEPENDOMLAAN, cache_dir=Path(settings.artifacts_dir) / "mesh_cache", aliases_path=str(ALIASES))
+    whole = {}
+    for proposal in moved:
+        run = joined_run(model, proposal.element_gid).gids
+        assert len(run) == 7
+        assert set(left_behind[proposal.element_gid]) < set(run)
+        verdict, together = run_all(ALL_MONITORS, MonitorContext(
+            model=model, element_gid=run[0], with_gids=tuple(run[1:]), vector_mm=tuple(proposal.move_vector),
+            zone_key="all", zone_gids=sorted(model.by_id), buffer_gids=[], neighbour_zone_gids={},
+            rules=load_project_rules(), partner_gid=walls[proposal.element_gid],
+        ))
+        assert _possible_joints(together["integrity"].as_dict()) == []
+        failed = [c.name for r in together.values() for c in r.checks if c.failed]
+        whole[proposal.element_gid] = {"verdict": verdict, "failed": failed}
+    assert whole == {
+        "0bt_nRQyfDN8YfRjsoVHLW": {"verdict": "fail", "failed": ["no_new_clash"]},
+        "1McJJLXTj2egVhpYy4cxHf": {"verdict": "conditional", "failed": []},
+    }
+
     _evidence(
         settings,
         "A1_schependomlaan",
@@ -108,6 +143,8 @@ def test_A1_schependomlaan_through_the_full_pipeline(db, project, settings, stor
             "unprovable_checks": sorted(
                 {c for p in conditional for c in (p.unprovable_checks or [])}
             ),
+            "pieces_left_behind": left_behind,
+            "the_whole_pipe_moved": whole,
             "boundary_owned": result.boundary_owned,
             "rules_never_applied": result.stats["rules_never_applied"],
             "elements_unjudged": {k: result.stats["elements_unjudged"][k] for k in ("count", "by_type")},

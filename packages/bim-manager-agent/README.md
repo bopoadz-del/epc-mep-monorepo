@@ -69,7 +69,7 @@ Every proposal runs all three. Not one, not the cheap two.
 |---|---|
 | **geometry** | is the clash gone, and does the moved element fit where it now is? Re-judged by the same engine that condemned it, on the building as the moves accepted so far leave it. |
 | **boundary** | does this push a problem into somebody else's zone? Judged against neighbours' **current branch heads**, not their as-loaded positions. |
-| **integrity** | is it still a working part of a system — joints intact, fall preserved, clearances met, access kept? |
+| **integrity** | is it still a working part of a system — joints intact, fall preserved, clearances met, access kept? Names the pieces a move would leave behind. |
 
 A monitor returns a result, never a bare boolean, and each sub-check is
 three-valued: `pass`, `fail`, or **`unprovable`**. `unprovable` means the model
@@ -77,6 +77,13 @@ does not carry the data the check needs — no ports, no approved access rule, n
 rule for anything that is there. It is never
 recorded as a pass, because "we checked and it is fine" and "we could not check"
 are different sentences and only one of them is usually true.
+
+A move can be of one element or of a joined run: the monitors judge all the elements
+in `MonitorContext.with_gids` with the one the move is for, and a run that tears at a
+joint the model records is refused. The service itself still proposes and stores moves
+of one element. In a model without ports the pieces of the same system that the element
+touches, and would leave behind, are named as possible joints, and the check stays
+`unprovable`.
 
 Accepted moves are made together, so they are judged together: each on top of the
 ones before it, in its own zone and in the zones beside it. If an accepted move
