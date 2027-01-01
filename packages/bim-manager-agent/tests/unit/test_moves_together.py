@@ -583,7 +583,10 @@ def test_a_review_without_its_ifc_file_says_so(two_clashes, client):
 def test_an_edit_by_what_is_not_a_length_is_refused(two_clashes, client, number):
     here, zone, asked, _ = two_clashes
     before = _written(here, zone)
-    body = json.dumps({"reviewer": "r", **asked["edit"]}).replace("700", number)
+    # Only the vector: the proposal's id is random and can hold the same digits.
+    sent = json.dumps({"reviewer": "r", **asked["edit"]})
+    body = sent.replace('"move_vector": [0, 0, 700]', f'"move_vector": [0, 0, {number}]')
+    assert body != sent
     answer = client.post(f"/zones/{zone.id}/review", content=body, headers={"Content-Type": "application/json"})
     assert (answer.status_code, answer.json()["code"]) == (400, "bad_request")
     assert _written(here, zone) == before
