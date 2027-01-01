@@ -1,4 +1,4 @@
-# mep-judge findings (F1-F20)
+# mep-judge findings (F1-F21)
 
 Engineering findings recorded while the service was built. Each one is a fault the code
 now handles; the paragraph under it says what was found and what changed. Run
@@ -399,3 +399,33 @@ against this model", and was counted in `fully_verified`.
 **Handled:** a third label, `none`, for a clash without an accepted move, and a
 count of its own, `without_an_accepted_move`. A fourth, `no_longer_holds`, is for the
 case in F19.
+
+## F21 — rules that govern nothing were reported as satisfied
+**Found:** by reading the evidence of the accepted moves on the one real building.
+
+`clearances_satisfied` read "all 5 sourced rule(s) satisfied against 214 element(s)"
+in a building where not one of the five governs anything (F1). That was reported once,
+at ingest, as `rules_never_applied`, and each proposal still said the opposite.
+`access_preserved` did the same with an access rule for systems that are not there.
+
+The same five rules made every move be compared with everything within five metres
+of the element, because one of them, for a gas main that is not in the building, asks
+for that much.
+
+**Handled:** a rule governs an element if it can apply to it and any other element
+of the model, in any direction. `clearances_satisfied` and `access_preserved` are
+`unprovable` when no loaded rule governs the element, and say so: "none of the 5
+loaded rule(s) governs drainage_storm against anything in this model". A rule that
+does govern is held to as before. The search for what a move could matter to goes as
+far as the rules that govern the element, plus the length of the move. The clearance
+check now looks that far as well, also beyond the zone and its buffer, as the access
+check already did.
+
+The run on the real building takes about 20 s instead of 166 s.
+
+No clash of the real building or of the recorded runs ended differently. What changed
+is that an accepted move is "fully verified" only if a clearance rule governs the
+element, so a reviewer of a model like this one has a third check to acknowledge.
+
+**Still true:** a rule for a system that is in the model, with nothing of it within
+reach, passes: the distance really is larger than required.

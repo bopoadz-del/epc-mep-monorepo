@@ -12,7 +12,7 @@ the same loader production uses.
 | | |
 |---|---|
 | tests | `uv run pytest tests -q`, all pass; CI fails on a skipped one |
-| mutation probes | `scripts/mutation_probes.py`: **43 killed / 43**, 0 survivors (+1 control) |
+| mutation probes | `scripts/mutation_probes.py`: **48 killed / 48**, 0 survivors (+1 control) |
 | coverage, `app/agents` + `app/monitors` | **96.5%** statement (floor: 85%) |
 | ruff, mypy | clean |
 | placeholders | **0** |
@@ -22,7 +22,8 @@ the same loader production uses.
 
 ## A1 — Schependomlaan through the full pipeline ✅
 
-`schependomlaan_design.ifc`, 47 MB, IFC2X3, public. 129 s end to end.
+`schependomlaan_design.ifc`, 47 MB, IFC2X3, public. About 20 s end to end, meshing included; on the
+same machine it took 166 s before F21.
 
 | | |
 |---|---|
@@ -35,9 +36,9 @@ the same loader production uses.
 | zones created | 11 |
 | zones reaching `awaiting_review` | 8 |
 | proposals verified outright | 0 |
-| **proposals no monitor objected to** (`verified_conditional`) | **3** |
-| clashes sent to a person (`escalated`) | 4: every move tried left the clash standing |
-| checks this model could answer | 80% (`access_preserved` and `still_connected` could not be) |
+| **proposals no monitor objected to** (`verified_conditional`) | **4**: two moves, and two clashes those moves clear as well |
+| clashes sent to a person (`escalated`) | 3: every move tried left the clash standing |
+| checks this model could answer | 70% (`access_preserved`, `still_connected` and `clearances_satisfied` could not be) |
 | boundary-owned clashes | 7 |
 
 The queue was worked in priority order, congestion first:
@@ -169,7 +170,7 @@ every push. Everything except the Render deploy is proven.
 | | |
 |---|---|
 | coverage, agents + monitors | **96.5%** statement (floor: 85%) |
-| mutation probes | **43 / 43 killed**, 0 survivors |
+| mutation probes | **48 / 48 killed**, 0 survivors |
 | control probe | behaved (suite stayed green on an inert edit) |
 
 The probes are not decoration. The first run had **three survivors** — the retry

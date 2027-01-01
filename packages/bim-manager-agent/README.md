@@ -73,7 +73,8 @@ Every proposal runs all three. Not one, not the cheap two.
 
 A monitor returns a result, never a bare boolean, and each sub-check is
 three-valued: `pass`, `fail`, or **`unprovable`**. `unprovable` means the model
-does not carry the data the check needs — no ports, no approved access rule. It is never
+does not carry the data the check needs — no ports, no approved access rule, no clearance
+rule for anything that is there. It is never
 recorded as a pass, because "we checked and it is fine" and "we could not check"
 are different sentences and only one of them is usually true.
 

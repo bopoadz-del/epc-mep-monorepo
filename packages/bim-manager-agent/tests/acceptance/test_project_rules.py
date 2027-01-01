@@ -24,6 +24,7 @@ pytestmark = pytest.mark.acceptance
 
 TRAYS = "Cable trays shall be kept 80 mm clear of any other service."
 DUCTS = "A distance of 1.2 m shall be maintained between ducts and cable trays."
+BESIDE = "Ducts shall be kept 20 mm clear of cable trays."
 DRAINS = "Foul drains shall run at least 1600 mm from cable trays."
 
 
@@ -281,7 +282,7 @@ SPACE = "Free space of {gap} mm shall be left around ducts for their inspection.
 
 @pytest.fixture
 def joined_model(tmp_path):
-    """A duct through a cable tray, in a model that records its joints, so access is all it cannot answer."""
+    """A duct through a cable tray, in a model that records its joints, so only the project's rules are missing."""
     return connected_trap(
         tmp_path / "joined.ifc",
         others=[
@@ -300,14 +301,25 @@ def access_check(proposal):
     return next(c for c in proposal["monitor_integrity"]["checks"] if c["name"] == "access_preserved")
 
 
-def test_an_approved_access_rule_is_what_makes_a_move_fully_verified(client, project, approve, joined_model):
+def test_the_projects_own_rules_are_what_makes_a_move_fully_verified(client, project, approve, joined_model):
     _, _, before = the_proposal(client, ingest(client, project, joined_model))
-    assert (before["verdict"], before["unprovable_checks"]) == ("verified_conditional", ["integrity.access_preserved"])
+    # The shipped rules are for gas and sprinklers. They were loaded, and say nothing about a duct.
+    assert (before["verdict"], before["unprovable_checks"]) == (
+        "verified_conditional", ["integrity.access_preserved", "integrity.clearances_satisfied"]
+    )
+
+    beside = approve("5.2", BESIDE, "ventilation", "electrical_lv", 20)
+    _, _, between = the_proposal(client, ingest(client, project, joined_model))
+    assert (between["verdict"], between["unprovable_checks"]) == (
+        "verified_conditional", ["integrity.access_preserved"]
+    )
 
     rule = approve("8.1", SPACE.format(gap=20), "ventilation", "*", 20, applies_to="access")
     assert rule["applies_to"] == "access"
     version = ingest(client, project, joined_model)
-    assert [(r["rule_id"], r["applies_to"]) for r in version["stats"]["project_rules"]] == [(rule["rule_id"], "access")]
+    assert [(r["rule_id"], r["applies_to"]) for r in version["stats"]["project_rules"]] == [
+        (beside["rule_id"], "clearance"), (rule["rule_id"], "access")
+    ]
     _, clash, after = the_proposal(client, version)
     assert clash["rule_id"] != rule["rule_id"], "an access rule is not a separation between services"
     assert (after["verdict"], after["unprovable_checks"]) == ("verified", [])
@@ -315,6 +327,7 @@ def test_an_approved_access_rule_is_what_makes_a_move_fully_verified(client, pro
 
 
 def test_a_move_that_blocks_the_way_to_a_duct_is_refused(client, project, approve, joined_model):
+    approve("5.2", BESIDE, "ventilation", "electrical_lv", 20)
     rule = approve("8.1", SPACE.format(gap=900), "ventilation", "*", 900, applies_to="access")
     zone_id, clash, proposal = the_proposal(client, ingest(client, project, joined_model))
     assert proposal["verdict"] in ("rejected", "escalated")

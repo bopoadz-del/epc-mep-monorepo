@@ -182,9 +182,9 @@ def test_the_full_upload_and_review_round_trip(client, db, project):
     for p in accepted:
         for field in ("monitor_geometry", "monitor_boundary", "monitor_integrity"):
             assert p[field]["verdict"] != "fail"
-        # These fixtures carry no ports and no access table, so integrity cannot
-        # answer two of its checks and the verdict must say so rather than
-        # rounding up to a full verification.
+        # These fixtures carry no ports and no access table, and no loaded rule governs
+        # what is in them, so integrity cannot answer three of its checks and the verdict
+        # must say so rather than rounding up to a full verification.
         if p["verdict"] == "verified_conditional":
             assert p["unprovable_checks"], "a conditional must name what it could not check"
         else:
