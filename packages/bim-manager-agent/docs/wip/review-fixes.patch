@@ -1,0 +1,308 @@
+diff --git a/packages/bim-manager-agent/app/kit/engine.py b/packages/bim-manager-agent/app/kit/engine.py
+index f1e3866..1d032d8 100644
+--- a/packages/bim-manager-agent/app/kit/engine.py
++++ b/packages/bim-manager-agent/app/kit/engine.py
+@@ -32,7 +32,7 @@ from app.blocks.clearance_rules import Rule
+ from eng_common.hashing import file_sha256
+ from eng_common.ifc import IncompleteModel, open_model
+ 
+-MESH_CACHE_VERSION = 3
++MESH_CACHE_VERSION = 4
+ 
+ Vector3 = tuple[float, float, float]
+ 
+@@ -148,7 +148,7 @@ def load_model(
+     elements = list(
+         ifc_loader.load_elements(path, include_structural=include_structural, limit=limit)
+     )
+-    graph = connectivity.build_graph(raw)
++    graph = _with_nested_ports(raw, connectivity.build_graph(raw))
+     unjudged = _without_a_shape(raw, elements, include_structural) if limit is None else None
+ 
+     loaded = LoadedModel(path=path, sha256=sha, elements=elements, graph=graph, unjudged=unjudged)
+@@ -170,6 +170,42 @@ def load_model(
+     return loaded
+ 
+ 
++def _with_nested_ports(raw: Any, graph: Any) -> Any:
++    """The kit's graph, with the joints of ports that hang on their element by IfcRelNests.
++
++    That is how IFC4 records a port. The kit resolves a port's element through
++    IfcRelConnectsPortToElement only, and takes two ports nested in one element
++    for two joined elements. Both are put right here: the kit is pinned.
++    """
++    def _all(ifc_type: str) -> list[Any]:
++        try:
++            return list(raw.by_type(ifc_type))
++        except RuntimeError:  # the file's schema does not have this type
++            return []
++
++    ports = {p.id(): p for p in _all("IfcPort")}
++    owner: dict[int, str] = {}
++    for rel in _all("IfcRelConnectsPortToElement"):
++        if rel.RelatingPort is not None and getattr(rel.RelatedElement, "GlobalId", None):
++            owner[rel.RelatingPort.id()] = rel.RelatedElement.GlobalId
++    for rel in _all("IfcRelNests"):
++        whole = rel.RelatingObject
++        if whole is None or not whole.is_a("IfcElement") or not whole.GlobalId:
++            continue
++        for part in rel.RelatedObjects or ():
++            if part.id() in ports:
++                owner.setdefault(part.id(), whole.GlobalId)
++
++    port_gids = {p.GlobalId for p in ports.values()}
++    graph.edges = {edge for edge in graph.edges if not edge & port_gids}
++    for rel in _all("IfcRelConnectsPorts"):
++        a, b = rel.RelatingPort, rel.RelatedPort
++        ga, gb = (owner.get(p.id()) if p is not None else None for p in (a, b))
++        if ga and gb and ga != gb:
++            graph.edges.add(frozenset((ga, gb)))
++    return graph
++
++
+ def _without_a_shape(raw: Any, elements: list[Any], include_structural: bool) -> list[dict[str, str]]:
+     """The elements the kit's loader looked for and passed over, by entry number.
+ 
+diff --git a/packages/bim-manager-agent/app/kit/joints.py b/packages/bim-manager-agent/app/kit/joints.py
+index 4e86557..1391138 100644
+--- a/packages/bim-manager-agent/app/kit/joints.py
++++ b/packages/bim-manager-agent/app/kit/joints.py
+@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
+ from typing import Any
+ 
+ from app.blocks import geometry_engine  # type: ignore[attr-defined]
+-from app.kit.engine import LoadedModel, Vector3, minus
++from app.kit.engine import LoadedModel, Vector3, minus, plus
+ 
+ #: How far a joined element may move before the joint is considered broken. A
+ #: fitting and its pipe are modelled coincident; any real separation is a break.
+@@ -49,12 +49,12 @@ def touching(model: LoadedModel, gid: str) -> list[tuple[Any, bool]]:
+     """
+     drawn = model.as_loaded().by_id
+     element = drawn.get(gid)
+-    if element is None or not element.bbox or element.system is None:
++    if element is None or not element.bbox:
+         return []
+     tolerance_m = JOINT_TOLERANCE_MM / 1000.0
+     found = []
+     for other in drawn.values():
+-        if other.global_id == gid or other.system != element.system or not other.bbox:
++        if other.global_id == gid or not other.bbox or not _may_be_joined(element, other):
+             continue
+         if not geometry_engine.aabb_overlaps(element.bbox, other.bbox, pad=tolerance_m):
+             continue
+@@ -65,9 +65,23 @@ def touching(model: LoadedModel, gid: str) -> list[tuple[Any, bool]]:
+     return sorted(found, key=lambda f: f[0].global_id)
+ 
+ 
++def _unnamed(element: Any) -> bool:
++    """The loader found no system for it. "unknown" is not a system two pieces can share."""
++    return element.system is None or getattr(element, "system_source", None) == "unknown"
++
++
++def _may_be_joined(element: Any, other: Any) -> bool:
++    """One system, or a service whose system is not known against another service."""
++    if _unnamed(element) or _unnamed(other):
++        return getattr(element, "discipline", "") == "mep" and getattr(other, "discipline", "") == "mep"
++    return other.system == element.system
++
++
+ def joined_run(model: LoadedModel, gid: str) -> JoinedRun:
+     """Everything that has to go along if this element is moved and nothing may come apart."""
+     run, by_contact, seen, waiting = [gid], [], {gid}, [gid]
++    if getattr(model.element(gid), "discipline", "") == "structural":
++        return JoinedRun(run)  # all structure is one system and meets: its run is the building, and it is not moved
+     while waiting:
+         here = waiting.pop(0)
+         recorded = [g for g in recorded_joints(model, here) if model.element(g) is not None]
+@@ -89,5 +103,5 @@ def parted(model: LoadedModel, moving: list[str], vector_mm: Vector3, gid: str,
+     """
+     stays = (0.0, 0.0, 0.0)
+     a = minus(model.moves.get(gid, stays), model.moves.get(other, stays))
+-    apart = [a[i] + (gid in moving) * vector_mm[i] - (other in moving) * vector_mm[i] for i in range(3)]
+-    return sum(v * v for v in apart) ** 0.5 > JOINT_TOLERANCE_MM
++    apart = a if (gid in moving) == (other in moving) else plus(a, vector_mm) if gid in moving else minus(a, vector_mm)
++    return not sum(v * v for v in apart) ** 0.5 <= JOINT_TOLERANCE_MM
+diff --git a/packages/bim-manager-agent/app/monitors/base.py b/packages/bim-manager-agent/app/monitors/base.py
+index 0c88deb..b1a0c1a 100644
+--- a/packages/bim-manager-agent/app/monitors/base.py
++++ b/packages/bim-manager-agent/app/monitors/base.py
+@@ -13,6 +13,7 @@ authority it has not earned.
+ """
+ from __future__ import annotations
+ 
++import math
+ from dataclasses import asdict, dataclass, field
+ from typing import Any
+ 
+@@ -162,11 +163,22 @@ class MonitorContext:
+ 
+     def missing(self) -> list[Check]:
+         """A failed check for every element of the move that is not in the model."""
+-        return [
++        absent = [
+             Check("element_present", FAIL, f"{gid} is not in the loaded model")
+             for gid, element in zip(self.moving_gids(), self.moving(), strict=True)
+             if element is None
+         ]
++        vector = tuple(self.vector_mm)
++        if len(vector) != 3 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vector):
++            absent.append(Check("vector_is_a_move", FAIL, f"{vector} is not three finite distances in mm"))
++        elif any(abs(v) > 1e-6 for v in vector):
++            # The kit's own rule: you sleeve through a wall, you do not shift it.
++            absent += [
++                Check("structure_not_moved", FAIL, f"{gid} is structure, and structure is not moved")
++                for gid, element in zip(self.moving_gids(), self.moving(), strict=True)
++                if getattr(element, "discipline", "") == "structural"
++            ]
++        return absent
+ 
+ 
+ class Monitor:
+diff --git a/packages/bim-manager-agent/app/monitors/boundary.py b/packages/bim-manager-agent/app/monitors/boundary.py
+index fb9a814..5bfdf43 100644
+--- a/packages/bim-manager-agent/app/monitors/boundary.py
++++ b/packages/bim-manager-agent/app/monitors/boundary.py
+@@ -55,10 +55,15 @@ class BoundaryMonitor(Monitor):
+         # its committed position, not its as-loaded one.
+         neighbours = []
+         displaced = 0
++        elsewhere: list[str] = []
+         for zone_key in neighbour_keys:
+             head = heads.get(zone_key)
+             for gid in ctx.neighbour_zone_gids[zone_key]:
+                 if gid in along:
++                    # It moves, and its own zone holds it. Every monitor judges it where the
++                    # model has it, so that must be where its zone's branch has it.
++                    if head is not None and is_move(minus(head.offset_for(gid), ctx.model.moves.get(gid, (0.0, 0.0, 0.0)))):
++                        elsewhere.append(gid)
+                     continue
+                 el = ctx.model.element(gid)
+                 if el is None:
+@@ -97,7 +102,17 @@ class BoundaryMonitor(Monitor):
+             after |= judge_against(translated(element, ctx.vector_mm), near, ctx.rules)
+         introduced, worsened = compare(before, after)
+ 
++        stale = [
++            Check(
++                "moved_from_where_its_zone_has_it",
++                FAIL,
++                f"{len(elsewhere)} element(s) of this move stand elsewhere on their zone's branch than in the "
++                "model the move was judged on; judge it again on the model as it stands",
++                {"elements": elsewhere[:10]},
++            )
++        ] if elsewhere else []
+         checks = [
++            *stale,
+             unprovable,
+             Check(
+                 "nothing_pushed_into_neighbour",
+diff --git a/packages/bim-manager-agent/app/monitors/geometry.py b/packages/bim-manager-agent/app/monitors/geometry.py
+index f6ea956..982af44 100644
+--- a/packages/bim-manager-agent/app/monitors/geometry.py
++++ b/packages/bim-manager-agent/app/monitors/geometry.py
+@@ -25,6 +25,8 @@ ACTIVE_KINDS = (geometry_engine.KIND_CLASH, geometry_engine.KIND_CLEARANCE)
+ # A move must not make an existing gap measurably tighter. The tolerance keeps
+ # floating-point noise in mesh translation from being reported as degradation.
+ WORSENING_TOLERANCE_MM = 1.0
++#: The part of an overlap's volume that is the noise of measuring it.
++VOLUME_NOISE = 1e-5
+ 
+ 
+ def rules_for(ctx: MonitorContext, element, rules=None) -> list:
+@@ -169,7 +171,11 @@ def compare(baseline: dict, after: dict) -> tuple[list[dict], list[dict]]:
+                 worsened.append({"clash_id": cid, "from": before.kind, "to": finding.kind})
+             continue
+         delta = _severity_mm(finding) - _severity_mm(before)
+-        if delta > WORSENING_TOLERANCE_MM:
++        if finding.kind == geometry_engine.KIND_CLASH:
++            # An overlap is a volume, in mm3, and the same overlap measured twice differs in proportion.
++            if delta > max(WORSENING_TOLERANCE_MM, VOLUME_NOISE * _severity_mm(before)):
++                worsened.append({"clash_id": cid, "kind": finding.kind, "worse_by_mm3": round(delta, 3)})
++        elif delta > WORSENING_TOLERANCE_MM:
+             worsened.append(
+                 {"clash_id": cid, "kind": finding.kind, "worse_by_mm": round(delta, 3)}
+             )
+@@ -186,9 +192,18 @@ class GeometryMonitor(Monitor):
+         A move can worsen nothing, touch nothing new, and still leave its own
+         clash standing.
+         """
+-        partner = ctx.model.element(ctx.partner_gid) if ctx.partner_gid else None
+-        if partner is None:
++        if not ctx.partner_gid:
+             return []
++        partner = ctx.model.element(ctx.partner_gid)
++        if partner is None:
++            return [
++                Check(
++                    "clash_cleared",
++                    FAIL,
++                    f"{ctx.partner_gid}, the other element of the clash, is not in the loaded model",
++                    {"with": ctx.partner_gid},
++                )
++            ]
+         if partner.global_id in ctx.moving_gids():  # it goes along, and the clash with it
+             partner = translated(partner, ctx.vector_mm)
+         (finding,) = judge_against(moved, [partner], ctx.rules).values()
+diff --git a/packages/bim-manager-agent/app/monitors/integrity.py b/packages/bim-manager-agent/app/monitors/integrity.py
+index 48910ba..3c463e5 100644
+--- a/packages/bim-manager-agent/app/monitors/integrity.py
++++ b/packages/bim-manager-agent/app/monitors/integrity.py
+@@ -31,7 +31,7 @@ from app.blocks.clash_resolver import preserves_fall
+ from app.kit.engine import translated
+ from app.kit.joints import parted, recorded_joints, touching
+ from app.monitors.base import FAIL, PASS, UNPROVABLE, Check, Monitor, MonitorContext, MonitorResult
+-from app.monitors.geometry import in_reach, judge_against, moved_together, rules_for
++from app.monitors.geometry import in_range, in_reach, judge_against, moved_together, reach_m, rules_for
+ 
+ #: How many elements a sentence names. All of them are in the check's data.
+ NAMED = 5
+@@ -43,7 +43,8 @@ def _named(items: list[str]) -> str:
+ 
+ 
+ def _piece(possible_joint: dict[str, Any]) -> str:
+-    how = ", overlapping" if possible_joint["overlaps"] else ""
++    how = ", system not known" if possible_joint.get("system_not_known") else ""
++    how += ", overlapping" if possible_joint["overlaps"] else ""
+     how += ", the clash this move is for" if possible_joint["is_the_clash"] else ""
+     return f"{possible_joint['name']} ({possible_joint['touches']}{how})"
+ 
+@@ -74,6 +75,12 @@ def _connectivity_check(ctx: MonitorContext) -> Check:
+         {
+             "element": gid, "touches": other.global_id, "name": other.name, "system": other.system,
+             "overlaps": overlaps, "is_the_clash": gid == ctx.element_gid and other.global_id == ctx.partner_gid,
++            **(
++                {"system_not_known": True}
++                if other.system != getattr(ctx.model.element(gid), "system", None)
++                or getattr(other, "system_source", None) == "unknown"
++                else {}
++            ),
+         }
+         for gid in moving
+         for other, overlaps in touching(ctx.model, gid)
+@@ -154,16 +161,23 @@ def _violations(ctx: MonitorContext, rules: list[Any]) -> tuple[list[Any], list[
+     governing: dict[str, Any] = {}
+     met: set[str] = set()
+     ungoverned = []
+-    for element in ctx.moving():
++    inside: dict[str, Any] = {}
++    moving = ctx.moving()
++    for element in moving:
+         own = rules_for(ctx, element, rules)
+         if not own:
+             ungoverned.append(element)
+             continue
+         governing.update((r.rule_id, r) for r in own)
+         scope = in_reach(ctx, element, rules)
+-        met.update(o.global_id for o in scope)
++        # What moves along keeps its distance, and a rule broken between two of them stays
++        # broken. The check is of what stands after the move, so they are judged as well.
++        along = in_range(element, [m for m in moving if m is not element], reach_m(ctx, element, rules))
++        met.update(o.global_id for o in [*scope, *along])
+         findings = list(judge_against(translated(element, ctx.vector_mm), scope, rules).values())
+         violations += clearance_rules.evaluate(findings, rules)
++        inside |= judge_against(element, along, rules)
++    violations += clearance_rules.evaluate(list(inside.values()), rules)
+     return violations, list(governing.values()), len(met), ungoverned
+ 
+ 
