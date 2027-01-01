@@ -403,7 +403,7 @@ case in F19.
 ## F21 — rules that govern nothing were reported as satisfied
 **Found:** by reading the evidence of the accepted moves on the one real building.
 
-`clearances_satisfied` read "all 5 sourced rule(s) satisfied against 313 element(s)"
+`clearances_satisfied` read "all 5 sourced rule(s) satisfied against 214 element(s)"
 in a building where not one of the five governs anything (F1). That was reported once,
 at ingest, as `rules_never_applied`, and each proposal still said the opposite.
 `access_preserved` did the same with an access rule for systems that are not there.
