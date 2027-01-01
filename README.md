@@ -1,15 +1,14 @@
 # EPC / MEP monorepo
 
-One [uv](https://docs.astral.sh/uv/) workspace holding two engineering services and the small
-library they share:
+One [uv](https://docs.astral.sh/uv/) workspace holding two engineering services, for piping design
+data and for MEP clash resolution, and the small library they share:
 
-- **ThreadForge** (`packages/threadforge`): an agent-native EPC piping digital thread. P&ID
-  (DEXPI/Proteus-shaped XML) to topology graph, routing and clash, PCF/ISO/GA/IFC/DXF exports,
-  AWP work packages and a 4D schedule. Driven from a CLI, an HTTP API and an MCP stdio server.
-- **mep-judge** (`packages/bim-manager-agent`): an MEP clash-resolution service. Takes an IFC
-  model, finds real clashes and clearance violations, proposes moves that cite a clause, checks
-  every proposal with three monitors and hands a reviewer a change set (JSON + BCF). HTTP API,
-  background worker and a review UI.
+- **ThreadForge** (`packages/threadforge`): turns a P&ID (DEXPI/Proteus-shaped XML) into a topology
+  graph, pipe routes, a clash check, PCF/ISO/GA/IFC/DXF exports, AWP work packages and a 4D
+  schedule. Driven from a CLI, an HTTP API and an MCP stdio server.
+- **mep-judge** (`packages/bim-manager-agent`): takes an IFC model, finds clashes and clearance
+  violations, proposes moves that cite a clause, checks each proposal with three monitors and
+  gives a reviewer a change set (JSON + BCF). HTTP API, background worker and a review UI.
 - **eng-common** (`libs/common`): the engineering code both services perform the same way (file
   hashing, opening IFC and world bounding boxes, refused proprietary CAD formats, pipe sizes).
   See [MIGRATION.md](MIGRATION.md).
@@ -25,8 +24,77 @@ blueprint, its own database and its own test suite. They share only `eng_common`
 lock file (`uv.lock`), so both always run against the same resolved library versions
 (see [DEPENDENCIES.md](DEPENDENCIES.md)). Neither service calls the other.
 
+ThreadForge and mep-judge were two separate repositories, ThreadForge and bim-manager-agent, until
+24 December 2026. This repository replaces both. What moved into the shared library is in
+[MIGRATION.md](MIGRATION.md).
+
 What only the owner can do (choose a licence, provision Render,
 Postgres, Redis and Speckle, add secrets) is in [HANDOFF.md](HANDOFF.md).
+
+## Status
+
+**Working in CI, not deployed, with known limits in the output.** Checked on 1 January 2027 at commit
+`aa3808a`.
+
+- **CI**: all six jobs passed on `main` at that commit. They ran the three package test suites and the
+  workspace tests with no failures. The two service suites also fail the run if any test is skipped.
+- **Deployment**: none. Both services have a Render blueprint, but [HANDOFF.md](HANDOFF.md) records
+  that nothing is deployed, and this repository names no live address. CI builds both images and
+  publishes neither.
+- **Release**: no tags and no GitHub releases at that commit.
+- **Last activity**: 26 December 2026. mep-judge now judges accepted moves together, and ThreadForge
+  runs pipes squarely to every nozzle and writes the true bend angle.
+
+### What works
+
+Covered by the test suites that CI runs:
+
+- ThreadForge: reading DEXPI/Proteus P&ID files, the topology graph, routing and clash checks,
+  PCF/isometric/IFC/DXF/PDF/XLSX/MTO/weld and schedule exports, work packages, test packs, maturity
+  gates, the HTTP API with keys and roles, and the MCP server.
+- mep-judge: IFC upload (inline or through the worker), clash detection, zoning, proposed moves,
+  the three monitors, review decisions, change set and BCF, version diff, the rule approval flow,
+  and the local and Speckle model stores. Accepted moves are judged on top of each other. A move that
+  a reviewer edits or rejects is taken back, and the accepted moves it could affect are judged again.
+- Both images build, start and answer `/health` in the `build-images` job. The ThreadForge container
+  also refuses `/tools` without the right token.
+- `scripts/mutation_probes.py` in each package breaks the code on purpose and checks that the tests
+  notice. CI requires every probe to be caught.
+
+### Known faults and limits
+
+Do not apply either service's output to real work without an engineer checking it.
+
+mep-judge:
+
+- A zone is approved on its own, and its moves may depend on moves in a neighbouring zone that nobody
+  has approved yet. If that zone is rejected later, merged moves that no longer hold are
+  reported, not undone: their entries in the change set say `no_longer_holds`.
+- The change set also lists clashes without an accepted move. Their `verification` is `none`. Read
+  that field on each entry before applying a move.
+- No clearance rule has fired on a real building model yet. Both public models used here lack the
+  systems the rules name. The figures transcribed from public standards are marked as unverified
+  in `packages/bim-manager-agent/app/rules/public_seed_rules.json`; no engineer has checked them.
+- Reading rules from a specification has never been run against the real language model, only in
+  tests. The Speckle store has been run against a self-hosted server only.
+- The compose `worker` container can show as `unhealthy` while it works: it inherits a health check
+  meant for the API.
+- When the vendored clash kit looks for a free place for a move, it skips any neighbour whose check
+  raises an error, without reporting it.
+
+ThreadForge:
+
+- When the router finds no clear path for a line, it draws a plain right-angled route that is not kept
+  clear of equipment or other lines. The route is marked `manhattan_fallback`.
+- Where there is no room for a long-radius elbow, the PCF has a tighter one, and its header says how
+  many. A designer has to look at those corners.
+- Isometrics and plot plans are marked "heuristic, not for construction". The PCF is not certified by
+  Autodesk ISOGEN. A line with an end that has no coordinates in the P&ID gets an
+  invented end. It is marked as such and left out of the clash check.
+- It has no 3D viewer or Gantt screen, and reads no RVT, NWD, NWC, DWG or DGN files
+  ([WALLS.md](packages/threadforge/WALLS.md)).
+- `scripts/acceptance.py` is not a CI job. Some of its checks need tags, a published image and a
+  GitHub release that do not exist in this repository ([HANDOFF.md](HANDOFF.md)).
 
 ## Layout
 
@@ -38,9 +106,13 @@ Postgres, Redis and Speckle, add secrets) is in [HANDOFF.md](HANDOFF.md).
 ├── DEPENDENCIES.md          system prerequisites, install sets, version decisions, audit
 ├── MIGRATION.md             what moved into eng_common and why
 ├── HANDOFF.md               steps only the owner can take
+├── docs/CI.md               what each CI job checks and how to run it locally
 ├── scripts/
-│   └── readme_reference.py  regenerates and checks the reference tables in this README
-├── tests/                   workspace smoke test
+│   ├── readme_reference.py  regenerates and checks the reference tables in this README
+│   ├── audit.py             dependency audit of the locked set (pip-audit)
+│   ├── mutation.py          the mutation probe runner both packages use
+│   └── run_as_app.sh        entry point of both images
+├── tests/                   workspace smoke test and the tests of scripts/audit.py
 ├── libs/
 │   └── common/              eng-common: src/eng_common/, tests/
 └── packages/
@@ -67,8 +139,8 @@ Each package keeps its own README with the product detail:
 ## Install
 
 ```sh
-git clone https://github.com/<owner>/<repo>.git
-cd <repo>
+git clone https://github.com/bopoadz-del/epc-mep-monorepo.git
+cd epc-mep-monorepo
 uv python install 3.12
 uv sync --frozen --all-packages --all-extras
 ```
@@ -115,7 +187,7 @@ cp packages/bim-manager-agent/.env.example packages/bim-manager-agent/.env
 - **mep-judge** reads `.env` from the directory it is started in, so start it from
   `packages/bim-manager-agent`. Replace `MEPJ_BOOTSTRAP_API_KEY=change-me` with your own value.
 
-Every variable the services read:
+The variables the services, their tests and maintainer scripts read:
 
 | Service | Variable | Meaning |
 | --- | --- | --- |
@@ -137,6 +209,8 @@ Every variable the services read:
 | mep-judge | `ANTHROPIC_API_KEY` | only for `POST /projects/{project_id}/rules/extract`, which reads clearance rules out of a specification with a language model; without it that route answers 503 and everything else works. Never used by clash or merge decisions. Each extraction is a paid call. |
 | mep-judge | `MEPJ_LLM_MODEL` | model id for that call (default `claude-sonnet-5`). |
 | mep-judge | `MEPJ_MAX_SPEC_BYTES`, `MEPJ_MAX_SPEC_CHARS` | largest specification accepted: file size (default 20 MB) and characters of text (default 400000, sent to the model in parts of 12000). |
+| mep-judge | `PORT` | API port in the image and in `scripts/run_service.py` (default 8000). |
+| mep-judge | `MEPJ_TEST_SPECKLE_HOST` | tests only: Speckle server for the model store tests; without it they skip. |
 | mep-judge | `KIT_UPSTREAM_REPO` | maintainer task only: upstream git URL for `scripts/vendor_kit.py --sync`. |
 
 ## Run ThreadForge
@@ -248,9 +322,10 @@ docker compose -f docker-compose.speckle.yml up -d --wait
 MEPJ_TEST_SPECKLE_HOST=http://127.0.0.1:3000 uv run pytest -q -n auto
 ```
 
-mep-judge's two large public IFC models are not committed; `scripts/fetch_fixtures.sh` downloads
-them. The test that needs the 47 MB model skips while the file is absent; it is marked `slow`,
-so `uv run pytest -q -m "not slow"` deselects it.
+mep-judge's large public IFC models are not committed. `scripts/fetch_fixtures.sh` downloads
+`schependomlaan_design.ifc` (47 MB). The second one it asks for, `Infra-Plumbing.ifc`, now answers
+404 upstream; no test uses it. The test that needs the 47 MB model skips while the file is absent;
+it is marked `slow`, so `uv run pytest -q -m "not slow"` deselects it.
 
 Lint and type-check from the repository root:
 
