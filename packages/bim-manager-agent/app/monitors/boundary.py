@@ -87,7 +87,7 @@ class BoundaryMonitor(Monitor):
                 {"commits": {k: h.commit_count for k, h in heads.items()}},
             )
 
-        neighbours = in_range(element, neighbours, reach_m(ctx))
+        neighbours = in_range(element, neighbours, reach_m(ctx, element))
         before = judge_against(element, neighbours, ctx.rules)
         moved = translated(element, ctx.vector_mm)
         after = judge_against(moved, neighbours, ctx.rules)

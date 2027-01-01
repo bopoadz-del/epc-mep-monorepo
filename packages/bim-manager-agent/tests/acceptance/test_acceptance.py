@@ -71,8 +71,9 @@ def test_A1_schependomlaan_through_the_full_pipeline(db, project, settings, stor
     conditional = [p for p in proposals if p.verdict == "verified_conditional"]
     assert conditional, "no proposal was accepted by all three monitors"
 
-    # A02. This model carries no IfcDistributionPort and the project supplied no
-    # access table, so integrity cannot answer two of its checks on any element.
+    # A02. This model carries no IfcDistributionPort, the project supplied no access
+    # table and no loaded rule governs what is in it, so integrity cannot answer
+    # three of its checks on any element.
     # Every acceptance here is therefore conditional, and none may be reported as
     # a full verification.
     assert not fully, (
@@ -86,6 +87,8 @@ def test_A1_schependomlaan_through_the_full_pipeline(db, project, settings, stor
             assert evidence["verdict"] != "fail", f"accepted proposal has a failing {field}"
         assert "integrity.still_connected" in proposal.unprovable_checks
         assert "integrity.access_preserved" in proposal.unprovable_checks
+        # The shipped rules are for gas and sprinklers, and there are none here.
+        assert "integrity.clearances_satisfied" in proposal.unprovable_checks
 
     _evidence(
         settings,

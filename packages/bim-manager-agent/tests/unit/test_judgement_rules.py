@@ -9,7 +9,6 @@ import pytest
 import app.agents.zone_resolver as zone_resolver
 import app.monitors.boundary as boundary_monitor
 import app.monitors.geometry as geometry_monitor
-import app.monitors.integrity as integrity_monitor
 from app.agents.coordinator import Coordinator, load_project_rules
 from app.agents.zone_resolver import ZoneResolver, backout_mm
 from app.agents.zoning import DEDICATED_CORRIDOR, DEDICATED_RISER, ZonePlan, buffer_gids, plan_zones
@@ -410,7 +409,7 @@ def test_leaving_distant_elements_out_never_changes_a_verdict(load, monkeypatch)
         return out
 
     filtered = judged()
-    for module in (geometry_monitor, boundary_monitor, integrity_monitor):
+    for module in (geometry_monitor, boundary_monitor):  # the integrity monitor asks the geometry one
         monkeypatch.setattr(module, "in_range", lambda subject, others, pad_m: list(others))
     assert filtered == judged()
     statuses = {(name, status) for _, _, name, status, _ in filtered}

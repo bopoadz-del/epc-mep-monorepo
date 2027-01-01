@@ -11,19 +11,22 @@ Four questions, each failing loudly and separately:
 * **clearance** -- are the sourced separations still satisfied afterwards?
 * **access** -- is maintenance access preserved?
 
-Two of these can be unprovable rather than passed. Most IFC exports of this
-vintage carry no ``IfcRelConnectsPorts`` at all, and a project that has supplied
-no access rule has no access requirement to check against. Recording those as
-``unprovable`` rather than ``pass`` is the difference between "we checked and it
-is fine" and "we could not check" -- and only one of those two sentences is true.
+Three of these can be unprovable rather than passed. Most IFC exports of this
+vintage carry no ``IfcRelConnectsPorts`` at all, a project that has supplied no
+access rule has no access requirement to check against, and a rule that governs
+nothing in the model was not satisfied by it. Recording those as ``unprovable``
+rather than ``pass`` is the difference between "we checked and it is fine" and
+"we could not check" -- and only one of those two sentences is true.
 """
 from __future__ import annotations
+
+from typing import Any
 
 from app.blocks import clearance_rules
 from app.blocks.clash_resolver import preserves_fall
 from app.kit.engine import translated
 from app.monitors.base import FAIL, PASS, UNPROVABLE, Check, Monitor, MonitorContext, MonitorResult
-from app.monitors.geometry import in_range, in_reach, judge_against, reach_m
+from app.monitors.geometry import in_reach, judge_against, rules_for
 
 # How far a joined element may move before the joint is considered broken. A
 # fitting and its pipe are modelled coincident; any real separation is a break.
@@ -101,6 +104,21 @@ def _fall_check(ctx: MonitorContext) -> Check:
     )
 
 
+def _violations(ctx: MonitorContext, rules: list[Any]) -> tuple[list[Any], list[Any], int]:
+    """What breaks these rules after the move.
+
+    And the rules among them that govern the element, and how many elements it
+    was judged against. With no rule that governs it, nothing was judged.
+    """
+    element = ctx.element()
+    governing = rules_for(ctx, element, rules)
+    if not governing:
+        return [], [], 0
+    scope = in_reach(ctx, element, rules)
+    findings = list(judge_against(translated(element, ctx.vector_mm), scope, rules).values())
+    return clearance_rules.evaluate(findings, rules), governing, len(scope)
+
+
 def _clearance_check(ctx: MonitorContext) -> Check:
     if not ctx.rules:
         return Check(
@@ -108,17 +126,7 @@ def _clearance_check(ctx: MonitorContext) -> Check:
             UNPROVABLE,
             "no clearance rules loaded for this project; separations cannot be judged",
         )
-    element = ctx.element()
-    scope = [
-        ctx.model.element(g)
-        for g in sorted({*ctx.zone_gids, *ctx.buffer_gids})
-        if g != ctx.element_gid
-    ]
-    scope = [s for s in scope if s is not None]
-    scope = in_range(element, scope, reach_m(ctx))
-    moved = translated(element, ctx.vector_mm)
-    findings = list(judge_against(moved, scope, ctx.rules).values())
-    violations = clearance_rules.evaluate(findings, ctx.rules)
+    violations, governing, met = _violations(ctx, ctx.rules)
     if violations:
         worst = min(v.distance_mm - v.required_min_gap_mm for v in violations)
         return Check(
@@ -141,10 +149,18 @@ def _clearance_check(ctx: MonitorContext) -> Check:
                 ]
             },
         )
+    if not governing:
+        return Check(
+            "clearances_satisfied",
+            UNPROVABLE,
+            f"none of the {len(ctx.rules)} loaded rule(s) governs {getattr(ctx.element(), 'system', None)} against "
+            "anything in this model; its separations were not judged",
+            {"rules_loaded": len(ctx.rules), "rules_that_govern": []},
+        )
     return Check(
         "clearances_satisfied",
         PASS,
-        f"all {len(ctx.rules)} sourced rule(s) satisfied against {len(scope)} element(s)",
+        f"all {len(governing)} sourced rule(s) that govern it satisfied against {met} element(s) within reach",
     )
 
 
@@ -162,11 +178,7 @@ def _access_check(ctx: MonitorContext) -> Check:
             UNPROVABLE,
             "project has supplied no sourced access-zone table; access cannot be judged",
         )
-    element = ctx.element()
-    scope = in_reach(ctx, ctx.access_rules)
-    moved = translated(element, ctx.vector_mm)
-    findings = list(judge_against(moved, scope, ctx.access_rules).values())
-    violations = clearance_rules.evaluate(findings, ctx.access_rules)
+    violations, governing, _ = _violations(ctx, ctx.access_rules)
     if violations:
         return Check(
             "access_preserved",
@@ -179,10 +191,17 @@ def _access_check(ctx: MonitorContext) -> Check:
                 ]
             },
         )
+    if not governing:
+        return Check(
+            "access_preserved",
+            UNPROVABLE,
+            f"none of the {len(ctx.access_rules)} sourced access rule(s) governs "
+            f"{getattr(ctx.element(), 'system', None)} against anything in this model; access was not judged",
+        )
     return Check(
         "access_preserved",
         PASS,
-        f"all {len(ctx.access_rules)} sourced access rule(s) satisfied",
+        f"all {len(governing)} sourced access rule(s) that govern it satisfied",
     )
 
 

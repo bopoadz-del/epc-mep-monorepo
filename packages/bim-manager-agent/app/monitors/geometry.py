@@ -27,16 +27,29 @@ ACTIVE_KINDS = (geometry_engine.KIND_CLASH, geometry_engine.KIND_CLEARANCE)
 WORSENING_TOLERANCE_MM = 1.0
 
 
-def reach_m(ctx, rules=None) -> float:
-    """How far from its current position this move could matter, in metres.
+def rules_for(ctx: MonitorContext, element, rules=None) -> list:
+    """The rules that govern this element against anything else in the model.
 
-    The widest clearance any loaded rule can demand, plus the length of the move
+    A rule for systems that are not there, or for one direction only, is never
+    applied to any pair. Having it loaded says nothing about the element.
+    """
+    others = {getattr(e, "system", None) for e in ctx.model.elements if e.global_id != element.global_id}
+    return [
+        rule
+        for rule in (ctx.rules if rules is None else rules)
+        if rule.matches_axis("any") and any(rule.matches_pair(element.system, other) for other in others)
+    ]
+
+
+def reach_m(ctx: MonitorContext, element, rules=None) -> float:
+    """How far from where ``element`` stands this move of it could matter, in metres.
+
+    The widest clearance any rule can demand of it, plus the length of the move
     itself. Anything further away cannot be reached by this displacement and
     cannot be governed by any rule once it is reached. ``rules`` are the ones to
     be judged by, when they are not the clearance rules.
     """
-    rules = ctx.rules if rules is None else rules
-    widest = max((r.min_gap_mm for r in rules), default=0.0) / 1000.0
+    widest = max((r.min_gap_mm for r in rules_for(ctx, element, rules)), default=0.0) / 1000.0
     travel = sum(v * v for v in ctx.vector_mm) ** 0.5 / 1000.0
     return widest + travel
 
@@ -76,13 +89,13 @@ def in_range(subject, others, pad_m: float) -> list:
     return kept
 
 
-def in_reach(ctx: MonitorContext, rules=None) -> list:
-    """Everything the move could matter to, in the zone and its buffer and beyond.
+def in_reach(ctx: MonitorContext, element, rules=None) -> list:
+    """Everything this move of ``element`` could matter to, in the zone and its buffer and beyond.
 
     The buffer is measured from the zone, and a long move can end beyond it.
     """
-    others = [ctx.model.element(gid) for gid in sorted(ctx.model.by_id) if gid != ctx.element_gid]
-    return in_range(ctx.element(), others, reach_m(ctx, rules))
+    others = [other for gid, other in sorted(ctx.model.by_id.items()) if gid != element.global_id]
+    return in_range(element, others, reach_m(ctx, element, rules))
 
 
 def judge_against(subject, others, rules) -> dict[str, geometry_engine.Finding]:
@@ -195,7 +208,7 @@ class GeometryMonitor(Monitor):
                 ],
             )
 
-        others = in_reach(ctx)
+        others = in_reach(ctx, element)
 
         before = ctx.baseline.get("geometry")
         if before is None:
