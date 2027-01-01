@@ -2,9 +2,9 @@
 
 *(package and image name: `mep-judge`)*
 
-A deployable service that takes an IFC model, finds the MEP clashes and clearance
-violations that are real, proposes moves that cite a clause, verifies every one of
-them through three independent checks, and hands a reviewer a change set.
+A service that takes an IFC model, finds MEP clashes and clearance violations,
+proposes moves that cite a clause, checks each move with three monitors, and
+gives a reviewer a change set.
 
 **The model of record is never written to.** Proposals are vectors and clause
 references, applied by an engineer in the authoring tool. The original file's
@@ -15,6 +15,31 @@ The clash judgement itself is the `mep_coordination` kit, vendored from its
 upstream repository at a pinned commit and never reimplemented here. The upstream
 location is configuration (`KIT_UPSTREAM_REPO`), not something this repository
 records. See **Vendoring** below.
+
+## Status
+
+Checked on 1 January 2027 at commit `aa3808a`: working in CI, not deployed. The
+`test-mep-judge` job passes on `main` with no skipped test, and the `build-images`
+job builds the image and checks `/health` against PostgreSQL and Redis. The Render
+blueprint has not been tried.
+
+Known limits:
+
+- A zone is approved on its own, and its moves may rest on moves of a zone beside it
+  that nobody has approved yet. If that zone is rejected afterwards, merged
+  moves that no longer hold are reported, not undone (`docs/FINDINGS.md` F19).
+- When the vendored kit looks for a free place for a move, it skips any neighbour
+  whose check raises an error, without reporting it (`vendor/mep_coordination/clash_resolver.py`).
+
+Not proven yet:
+
+- No clearance rule has fired on a real building model. The figures in
+  `app/rules/public_seed_rules.json` were transcribed from public standards, are
+  marked unverified there, and have not been checked by an engineer.
+- Connectivity and access checks have answered only on constructed fixtures.
+- Reading rules out of a specification has been tested without a real call to the
+  language model.
+- The Speckle store has run against a self-hosted server only.
 
 ---
 
@@ -98,6 +123,9 @@ docker compose up --build          # api on :8000, worker, postgres, redis
 curl -s localhost:8000/health | jq
 ```
 
+The `worker` container can show as `unhealthy` while it works: it inherits the
+image's health check, which asks the API's `/health`.
+
 Or, from the workspace root: `docker build -f packages/bim-manager-agent/Dockerfile -t mep-judge .`
 
 Then, with the bootstrap key from `.env`:
@@ -135,7 +163,8 @@ can share a database with another service's Alembic history without colliding.
 
 ## Clearance rules from a project specification
 
-The rule table starts with the kit's seed rules and a few public ones. A project
+The rule table starts with the kit's seed rules and a few public ones, whose figures
+are unverified (see **Status**). A project
 adds its own from its specification, in three steps:
 
 ```bash
@@ -324,7 +353,8 @@ exists to close them, and each test there names the probe it answers.
 
 The trap fixtures are real IFC files written by ifcopenshell and read back
 through the production loader — the pipeline cannot tell them from a real model.
-`scripts/fetch_fixtures.sh` downloads the two large public models.
+`scripts/fetch_fixtures.sh` downloads the 47 MB public model. The second model it
+asks for, `Infra-Plumbing.ifc`, now answers 404 upstream; no test uses it.
 `tests/ui/test_review_ui.py` runs the review page's own decision code (in an
 embedded JavaScript engine) against the live API.
 

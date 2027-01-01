@@ -14,14 +14,16 @@ where it came from. Fetch with `scripts/fetch_fixtures.sh`.
 - **sha256:** `2c3565ca1904f2aa61adab92024cf3755b2c5b21a498144d3094d7cb58cebec7`
 - **Known limits:** carries no `IfcDistributionPort`, so connectivity is
   unprovable on it; contains no gas main, so every seed clearance rule is
-  unreachable against it (RUNLOG F1).
+  unreachable against it (`docs/FINDINGS.md` F1).
 
 The companion utilities model `HB_Nutsvoorzieningen.ifc` is deliberately not used:
 it contains zero MEP elements.
 
 ## Infra-Plumbing.ifc
 
-- **Source:** `buildingSMART/Sample-Test-Files`, `IFC 4.0/Infra/`
+- **Source:** `buildingSMART/Sample-Test-Files`, `IFC 4.0/Infra/`. That address
+  answered 404 in the CI run of 24 December 2026. The script still asks for it and
+  goes on without it. No test uses this file; check A13 of `scripts/acceptance.py` does.
 - **Shape:** IFC4, 24 pipe segments, single discipline.
 - **Use:** the second benchmark row. Single-discipline, so cross-system clash is
   impossible in it by construction — it measures the joint filter, not the judge.
